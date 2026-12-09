@@ -1,10 +1,10 @@
 name: Free editor
 
 # Checks every studio for videos waiting to be edited and renders them.
-# Runs twice an hour by itself, and any time from the "Run workflow" button.
+# Runs every 5 minutes by itself (free on a public repository), and any time from the "Run workflow" button.
 on:
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       selftest:
