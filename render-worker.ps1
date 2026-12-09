@@ -226,8 +226,42 @@ function MakeAss($spec, $path, $total, $P) {
   [IO.File]::WriteAllText($path, $sb.ToString(), $utf8)
 }
 
+# CLIP_1: a clip cut from deep inside a long recording. Instead of reading the whole original from its
+# first frame, the editor jumps to 3 seconds before the first part it needs and reads only as far as the
+# last part. Every time the studio sent in the original's seconds (parts, heard words, open, only) is
+# moved back by the same amount, once.
+function SeekSpec($spec) {
+  if ($null -ne $spec.PSObject.Properties['seekAt']) { return }
+  $min = [double]::MaxValue; $max = 0.0
+  foreach ($k in @($spec.keep)) { $a = [double]$k.trim; $b = $a + [double]$k.length; if ($a -lt $min) { $min = $a }; if ($b -gt $max) { $max = $b } }
+  $ss = 0.0; if ($min -gt 20 -and $min -lt [double]::MaxValue -and -not $spec.voice -and -not $spec.noSeek) { $ss = [Math]::Floor($min - 3) }
+  if ($ss -gt 0) {
+    foreach ($k in @($spec.keep)) { $k.trim = [Math]::Round([double]$k.trim - $ss, 3) }
+    foreach ($w in @($spec.words)) { if ($null -ne $w -and @($w).Count -ge 3) { $w[0] = [double]$w[0] - $ss; $w[1] = [double]$w[1] - $ss } }
+    if ($null -ne $spec.open -and @($spec.open).Count -ge 2) { $spec.open = @(([double]$spec.open[0] - $ss), ([double]$spec.open[1] - $ss)) }
+    if ($null -ne $spec.only -and @($spec.only).Count) { $spec.only = @(@($spec.only) | ForEach-Object { , @(([double]$_[0] - $ss), ([double]$_[1] - $ss)) }) }
+  }
+  $spec | Add-Member -NotePropertyName seekAt -NotePropertyValue $ss -Force
+  $spec | Add-Member -NotePropertyName seekLen -NotePropertyValue ([Math]::Ceiling($max - $ss + 4)) -Force
+}
+# CLIP_1: the original is downloaded once and kept for six hours, so ten clips of one long recording
+# share one download. Returns the path of the kept file.
+function GetSrc($src) {
+  $cdir = Join-Path $work 'src-cache'; New-Item -ItemType Directory -Force $cdir | Out-Null
+  Get-ChildItem $cdir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-6) } | Remove-Item -Force -ErrorAction SilentlyContinue
+  $u = DriveUrl $src
+  $sha = [Security.Cryptography.SHA1]::Create(); $key = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($u)) | ForEach-Object { $_.ToString('x2') }); $sha.Dispose()
+  $f = Join-Path $cdir "$key.bin"
+  if ((Test-Path $f) -and (Get-Item $f).Length -gt 100000) { Write-Host (Say ("  original already here ({0:0} MB), not downloaded again" -f ((Get-Item $f).Length / 1MB))); return $f }
+  $part = "$f.part"; if (Test-Path $part) { Remove-Item $part -Force }
+  & $curl -s -L --max-time 3600 -o $part $u
+  if (-not (Test-Path $part) -or (Get-Item $part).Length -lt 100000) { if (Test-Path $part) { Remove-Item $part -Force }; throw 'the original video would not download' }
+  Move-Item $part $f -Force
+  return $f
+}
 function Render($spec, $dir, $bitK) {
   if (-not @($spec.keep).Count) { throw 'the job has no video parts' }
+  SeekSpec $spec
   $P = PlanEdit $spec
   $total = $P.total
   MakeAss $spec (Join-Path $dir 'job.ass') $total $P
@@ -295,7 +329,10 @@ function Render($spec, $dir, $bitK) {
     [void]$g.Append("[${mIn}:a]volume=${vol}[m];[ac]asplit=2[av][sc];[m][sc]sidechaincompress=threshold=0.05:ratio=3:attack=15:release=350[md];[av][md]amix=inputs=2:duration=first:normalize=0[a]")
   } else { [void]$g.Append('[ac]anull[a]') }
   [IO.File]::WriteAllText((Join-Path $dir 'filter.txt'), $g.ToString(), $utf8)
-  $a = @('-y', '-v', 'error', '-i', 'src.bin')
+  $srcIn = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { 'src.bin' }
+  $a = @('-y', '-v', 'error')
+  if ([double]$spec.seekAt -gt 0) { $a += @('-ss', ([double]$spec.seekAt).ToString('0.###', $ci), '-t', ([double]$spec.seekLen).ToString('0.###', $ci)) }
+  $a += @('-i', $srcIn)
   if ($hasVoice) { $a += @('-i', 'voice.bin') }
   foreach ($bf in $bIn) { $a += @('-i', $bf) }
   if ($hasMusic) { $a += @('-stream_loop', '-1', '-i', 'music.mp3') }
@@ -336,8 +373,9 @@ foreach ($st in $studios) {
     try {
       if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
       New-Item -ItemType Directory -Force $dir | Out-Null
-      & $curl -s -L --max-time 900 -o (Join-Path $dir 'src.bin') (DriveUrl $spec.src)
-      $probe = & ffprobe -v error -show_entries format=duration -of csv=p=0 (Join-Path $dir 'src.bin') 2>&1
+      $srcFile = GetSrc $spec.src
+      $spec | Add-Member -NotePropertyName srcPath -NotePropertyValue $srcFile -Force
+      $probe = & ffprobe -v error -show_entries format=duration -of csv=p=0 $srcFile 2>&1
       $srcLen = 0.0; if (-not [double]::TryParse(([string]($probe | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$srcLen) -or $srcLen -le 0) { throw 'the original video would not open' }
       # a part that runs past the end of the original is cut to the original's length
       $fit = @(); foreach ($k in @($spec.keep)) { $ks = [double]$k.trim; $kl = [double]$k.length; if ($ks -ge $srcLen - 0.2) { continue }; if ($ks + $kl -gt $srcLen) { $k.length = [Math]::Round($srcLen - $ks - 0.05, 3) }; $fit += $k }
