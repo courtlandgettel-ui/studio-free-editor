@@ -1,0 +1,8 @@
+# never in the repository: studio addresses and worker keys, finished videos, logs
+studios.json
+*.mp4
+*.mov
+*.log
+*.ass
+last-check.txt
+spec-test*

@@ -1,0 +1,319 @@
+# The free editor's worker. Asks each studio for its next video job, renders it with ffmpeg
+# (cuts, one header line above the head, captions, music), saves the finished video straight
+# into that studio's Drive video folder through the upload link the studio hands over, and
+# reports back. Costs nothing to run. Studios and their worker keys are in studios.json
+# beside this file. Run:  powershell -ExecutionPolicy Bypass -File render-worker.ps1
+param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet)
+$ErrorActionPreference = 'Stop'
+# G_1: the studios answer in UTF-8; without this, accented letters (Spanish captions) arrive broken
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+# CLOUD_1: the same file runs on this PC (Windows) and on GitHub's free Linux machines.
+# In the cloud the studio list comes from the STUDIOS_JSON secret, never from a file in the repository.
+$isWin = ($env:OS -eq 'Windows_NT')
+$curl = if ($isWin) { 'curl.exe' } else { 'curl' }
+$cloud = [bool]$env:GITHUB_ACTIONS
+$studios = @(); if (-not $SpecFile) { if ($env:STUDIOS_JSON) { $studios = $env:STUDIOS_JSON | ConvertFrom-Json } else { $studios = Get-Content (Join-Path $root "studios.json") -Raw | ConvertFrom-Json } }
+# fonts: Windows has its own; the cloud machine gets free look-alikes when the first job arrives
+$FONT = if ($isWin) { @{ head = 'Comic Sans MS'; cap = 'Segoe UI Black'; box = 'Arial Black'; serif = 'Georgia'; clean = 'Segoe UI Semibold' } } else { @{ head = 'Comic Neue'; cap = 'Montserrat Black'; box = 'Montserrat ExtraBold'; serif = 'Playfair Display'; clean = 'Montserrat SemiBold' } }
+$toolsReady = $isWin
+function Tools {
+  if ($script:toolsReady) { return }
+  & sudo apt-get update -qq 2>&1 | Out-Null
+  & sudo apt-get install -y -qq ffmpeg fonts-comic-neue fonts-montserrat fonts-playfair-display 2>&1 | Out-Null
+  if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { throw 'ffmpeg would not install on the cloud machine' }
+  $script:toolsReady = $true
+}
+function FcOpt {
+  # newer ffmpeg reads the filter file with -/filter_complex; older ones with -filter_complex_script
+  $v = [string](& ffmpeg -version 2>&1 | Select-Object -First 1); $m = [regex]::Match($v, 'version (?:n)?(\d+)\.')
+  if ($m.Success -and [int]$m.Groups[1].Value -lt 7) { return '-filter_complex_script' }
+  return '-/filter_complex'
+}
+$work = Join-Path ([IO.Path]::GetTempPath()) 'studio-render'
+New-Item -ItemType Directory -Force $work | Out-Null
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$logFile = Join-Path $root 'render-worker.log'
+function Say($t) { $line = ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $t); Add-Content -Path $logFile -Value $line -Encoding utf8; $line }
+
+function Api($st, $body) {
+  $tmp = [IO.Path]::GetTempFileName()
+  [IO.File]::WriteAllText($tmp, ($body | ConvertTo-Json -Compress -Depth 6), $utf8)
+  try { $raw = & $curl -s -L --max-time 180 -H 'Content-Type: application/json' --data-binary "@$tmp" ($st.url + '?page=render') }
+  finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+  $txt = ($raw -join "`n")
+  if ($txt -notmatch '^\s*\{') { throw ('the studio did not answer as expected: ' + $txt.Substring(0, [Math]::Min(120, $txt.Length))) }
+  return $txt | ConvertFrom-Json
+}
+function DriveUrl($u) {
+  $m = [regex]::Match([string]$u, '(?:[?&]id=|/d/)([A-Za-z0-9_-]{20,})')
+  if ($u -match 'google\.com' -and $m.Success) { return 'https://drive.usercontent.google.com/download?id=' + $m.Groups[1].Value + '&export=download&confirm=t' }
+  return [string]$u
+}
+function T($s) { $s = [Math]::Max(0, [double]$s); $h = [Math]::Floor($s / 3600); $m = [Math]::Floor(($s % 3600) / 60); $r = $s - $h * 3600 - $m * 60; return ('{0}:{1:00}:{2:00.00}' -f $h, $m, $r) }
+function Clean($t) {
+  $t = [string]$t
+  $t = $t.Replace('&amp;', '&').Replace('&lt;', '<').Replace('&gt;', '>').Replace('&quot;', '"').Replace('&#39;', "'").Replace('&#x27;', "'")
+  return (($t -replace '[{}\\]', '') -replace '\s+', ' ').Trim()
+}
+function AssColor($hex) { $h = ([string]$hex).TrimStart('#'); if ($h -notmatch '^[0-9A-Fa-f]{6}$') { $h = 'FFFFFF' }; return ('&H00' + $h.Substring(4, 2) + $h.Substring(2, 2) + $h.Substring(0, 2)).ToUpper() }
+function Num($v, $d) { $x = 0.0; if ($null -ne $v -and [double]::TryParse([string]$v, [ref]$x) -and $x -gt 0) { return $x }; return $d }
+
+# TIGHT_1: turns the studio's parts into the final list of pieces to keep, in whole frames
+# (30 a second). When the studio sent the heard words, pauses and filler words are cut out,
+# captions become word-by-word, and titles and cutaways are moved to their new times.
+function PlanEdit($spec) {
+  $look = $spec.look
+  $keep = @($spec.keep | Sort-Object { [double]$_.start })
+  $words = @(); foreach ($w in @($spec.words)) { if ($null -ne $w -and @($w).Count -ge 3) { $words += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; w = [string]$w[2] } } }
+  $tight = ($words.Count -gt 0 -and [string]$look.tight -ne 'off')
+  $raw = @()   # pieces in the original's seconds: s, e, and the words inside
+  foreach ($k in $keep) {
+    $ks = [double]$k.trim; $ke = $ks + [double]$k.length
+    $in = @(); if ($tight) { $in = @($words | Where-Object { $_.s -ge $ks - 0.06 -and $_.e -le $ke + 0.06 }) }
+    if (-not $in.Count) { $raw += [pscustomobject]@{ s = $ks; e = $ke; w = @() }; continue }
+    $run = $null; $prevEnd = $ks; $skipped = $false
+    foreach ($w in $in) {
+      if ($w.w -match '^(u+h*m*|u+m+|e+r+m*|a+h+|h+m+|m+)[,.]?$') { $skipped = $true; continue }
+      $gap = if ($run) { $w.s - $run.last } else { 0 }
+      if ($run -and ($gap -gt 0.4 -or ($skipped -and $gap -gt 0.15))) {
+        $run.e = [Math]::Min($ke, $run.last + 0.15); $raw += $run; $prevEnd = $run.e; $run = $null
+      }
+      if (-not $run) { $run = [pscustomobject]@{ s = [Math]::Max($prevEnd, [Math]::Max($ks, $w.s - 0.1)); e = 0.0; last = 0.0; w = @() } }
+      $run.w += $w; $run.last = $w.e; $skipped = $false
+    }
+    if ($run) { $run.e = [Math]::Min($ke, $run.last + 0.2); $raw += $run }
+  }
+  $segs = @(); $at = 0; $lastB = 0
+  foreach ($r in $raw) {
+    $A = [Math]::Max($lastB, [int][Math]::Round($r.s * 30)); $B = [int][Math]::Round($r.e * 30)
+    if ($B - $A -lt 2) { continue }
+    $segs += [pscustomobject]@{ A = $A; B = $B; s = $A / 30.0; e = $B / 30.0; n = $at / 30.0; w = $r.w }
+    $at += ($B - $A); $lastB = $B
+  }
+  if (-not $segs.Count) { throw 'the job has no video parts' }
+  $total = $at / 30.0
+  # old timeline (the studio's) -> original seconds -> new timeline
+  $toNew = {
+    param($t)
+    $o = -1.0; foreach ($k in $keep) { $st = [double]$k.start; if ($t -ge $st - 0.001 -and $t -lt $st + [double]$k.length) { $o = [double]$k.trim + ($t - $st); break } }
+    if ($o -lt 0) { return [Math]::Min($total, [double]$t) }
+    foreach ($g in $segs) { if ($o -lt $g.s) { return $g.n }; if ($o -lt $g.e) { return $g.n + ($o - $g.s) } }
+    return $total
+  }
+  $P = [pscustomobject]@{ segs = $segs; total = $total; tight = $tight; titles = @(); caps = @(); wcaps = @(); broll = @(); zoom = @() }
+  foreach ($t in @($spec.titles)) { if ($null -eq $t) { continue }; $ns = if ($tight) { & $toNew ([double]$t.s) } else { [double]$t.s }; $P.titles += [pscustomobject]@{ s = $ns; l = [double]$t.l; t = $t.t; pos = $t.pos } }
+  foreach ($b in @($spec.broll)) { if ($null -eq $b -or -not $b.src) { continue }; $ns = if ($tight) { & $toNew ([double]$b.s) } else { [double]$b.s }; if ($ns -lt 2.5 -or $ns + [double]$b.l -gt $total - 3) { continue }; $P.broll += [pscustomobject]@{ s = $ns; l = [double]$b.l; src = [string]$b.src } }
+  # G_1: finalWords are words already timed on the finished video (a Spanish edition's voice)
+  $fw = @(); foreach ($w in @($spec.finalWords)) { if ($null -ne $w -and @($w).Count -ge 3) { $fw += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; t = (Clean ([string]$w[2])) } } }
+  if ($fw.Count -or ($tight -and $spec.wordCaps)) {
+    # word-by-word captions: two or three words on screen, the one being said in colour
+    $all = @(); if ($fw.Count) { $all = @($fw | Where-Object { $_.s -lt $total }) } else { foreach ($g in $segs) { foreach ($w in $g.w) { $ns = [double]$g.n + [Math]::Max(0.0, [double]$w.s - [double]$g.s); $all += [pscustomobject]@{ s = $ns; e = $g.n + [Math]::Min($g.e - $g.s, $w.e - $g.s); t = (Clean $w.w) } } } }
+    $grp = @(); $len = 0
+    for ($i = 0; $i -lt $all.Count; $i++) {
+      $w = $all[$i]; if (-not $w.t) { continue }
+      $grp += $w; $len += $w.t.Length + 1
+      $next = if ($i + 1 -lt $all.Count) { $all[$i + 1] } else { $null }
+      if ($grp.Count -ge 3 -or $len -ge 16 -or $w.t -match '[.?!,;:]$' -or $null -eq $next -or $next.s - $w.e -gt 0.5 -or ($len + $next.t.Length) -gt 20) {
+        $endAt = [Math]::Min($total, $grp[-1].e + 0.3); if ($next -and $next.s -lt $endAt) { $endAt = $next.s }
+        $P.wcaps += [pscustomobject]@{ w = $grp; e = $endAt }; $grp = @(); $len = 0
+      }
+    }
+  } else {
+    foreach ($c in @($spec.caps)) { if ($null -eq $c) { continue }; $ns = if ($tight) { & $toNew ([double]$c.s) } else { [double]$c.s }; $P.caps += [pscustomobject]@{ s = $ns; l = [double]$c.l; t = $c.t } }
+  }
+  if ($tight -and [string]$look.zoom -ne 'off') {
+    # a gentle push-in on every other beat, changing only at a cut and at most every 3.5 seconds
+    $on = $false; $from = 0.0
+    foreach ($g in $segs) { if ($g.n - $from -ge 3.5) { if ($on) { $P.zoom += , @($from, $g.n) }; $on = -not $on; $from = $g.n } }
+    if ($on -and $total - $from -gt 1) { $P.zoom += , @($from, $total) }
+  }
+  return $P
+}
+
+function MakeAss($spec, $path, $total, $P) {
+  $look = $spec.look
+  $capOutline = ([string]$look.cap -eq 'outline')
+  $capScale = [Math]::Max(0.7, [Math]::Min(1.3, (Num $look.capScale 1)))
+  $capV = if ([string]$look.capPlace -eq 'mid') { 760 } else { 470 }
+  # BRAND_1: a studio's saved look may ask for a serif or a clean face instead of the playful default
+  $headFont = if ($FONT.ContainsKey([string]$look.headFont)) { $FONT[[string]$look.headFont] } else { $FONT.head }
+  $capFont = if ($FONT.ContainsKey([string]$look.capFont)) { $FONT[[string]$look.capFont] } else { $FONT.cap }
+  $boxFont = if ($FONT.ContainsKey([string]$look.capFont)) { $FONT[[string]$look.capFont] } else { $FONT.box }
+  $sb = New-Object System.Text.StringBuilder
+  foreach ($l in @('[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1080', 'PlayResY: 1920', 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '', '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      ('Style: Head,' + $headFont + ',74,' + '&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,1,0,1,8,0,8,40,40,140,1'))) { [void]$sb.AppendLine($l) }
+  if ($capOutline) { [void]$sb.AppendLine(('Style: Cap,' + $capFont + ',{0},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,1,0,0,100,100,0,0,1,7,2,2,60,60,{1},1' -f [Math]::Round(78 * $capScale), $capV)) }
+  else { [void]$sb.AppendLine(('Style: Cap,' + $boxFont + ',{0},&H00FFFFFF,&H00FFFFFF,&H50000000,&H50000000,0,0,0,0,100,100,0,0,3,14,0,2,70,70,{1},1' -f [Math]::Round(60 * $capScale), $capV)) }
+  [void]$sb.AppendLine('Style: Tit,' + $FONT.cap + ',62,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,8,0,8,50,50,140,1')
+  foreach ($l in @('', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text')) { [void]$sb.AppendLine($l) }
+  $head = (Clean $spec.head).ToUpper()
+  if ($head) {
+    $fs = [Math]::Min(74, [Math]::Floor(960 / ($head.Length * 0.56)))
+    $fs = [Math]::Round([Math]::Max(34, $fs) * [Math]::Max(0.7, [Math]::Min(1.2, (Num $look.headScale 1))))
+    $col = AssColor $look.headColor
+    $colTag = '\1c' + $col.Replace('&H00', '&H') + '&'
+    [void]$sb.AppendLine(('Dialogue: 3,{0},{1},Head,,0,0,0,,{{\q2\fad(250,300)\fs{2}\bord13\3c&H000000&{3}}}{4}' -f (T 0.15), (T ($total + 5)), $fs, $colTag, $head))
+    [void]$sb.AppendLine(('Dialogue: 4,{0},{1},Head,,0,0,0,,{{\q2\fad(250,300)\fs{2}\bord3\3c{5}&{3}}}{4}' -f (T 0.15), (T ($total + 5)), $fs, $colTag, $head, $col.Replace('&H00', '&H')))
+  }
+  foreach ($t in @($P.titles)) {
+    if ($null -eq $t) { continue }
+    $txt = Clean $t.t; if (-not $txt) { continue }
+    $s = [double]$t.s; $e = $s + [double]$t.l
+    if ($head -and [string]$t.pos -eq 'top') { continue }
+    $an = if ([string]$t.pos -eq 'center') { '\an5' } else { '' }
+    [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Tit,,0,0,0,,{{\fad(200,200){2}}}{3}' -f (T $s), (T $e), $an, $txt.ToUpper()))
+  }
+  $hi = AssColor $(if ($look.capColor) { $look.capColor } else { '#FFE14D' })
+  $hiTag = '{\1c' + $hi.Replace('&H00', '&H') + '&}'
+  foreach ($g in @($P.wcaps)) {
+    $ws = @($g.w)
+    for ($wi = 0; $wi -lt $ws.Count; $wi++) {
+      $s = [double]$ws[$wi].s; $e = if ($wi + 1 -lt $ws.Count) { [double]$ws[$wi + 1].s } else { [double]$g.e }
+      if ($e - $s -lt 0.04) { continue }
+      $parts = @(); for ($wj = 0; $wj -lt $ws.Count; $wj++) { $x = ([string]$ws[$wj].t) -replace '[.,;:]+$', ''; if ($capOutline) { $x = $x.ToUpper() }; if ($wj -eq $wi) { $x = $hiTag + $x + '{\1c&HFFFFFF&}' }; $parts += $x }
+      [void]$sb.AppendLine(('Dialogue: 0,{0},{1},Cap,,0,0,0,,{2}' -f (T $s), (T $e), ($parts -join ' ')))
+    }
+  }
+  $capList = @($P.caps | Where-Object { $null -ne $_ } | Sort-Object { [double]$_.s })
+  for ($ci2 = 0; $ci2 -lt $capList.Count; $ci2++) {
+    $c = $capList[$ci2]
+    if ($null -eq $c) { continue }
+    $txt = Clean $c.t; if (-not $txt) { continue }
+    if ($capOutline) { $txt = $txt.ToUpper() }
+    $s = [double]$c.s; $e = $s + [double]$c.l
+    if ($ci2 + 1 -lt $capList.Count) { $nx = [double]$capList[$ci2 + 1].s; if ($e -gt $nx) { $e = $nx } }
+    if ($e -gt $total) { $e = $total }
+    if ($e - $s -lt 0.12) { continue }
+    [void]$sb.AppendLine(('Dialogue: 0,{0},{1},Cap,,0,0,0,,{2}' -f (T $s), (T $e), $txt))
+  }
+  [IO.File]::WriteAllText($path, $sb.ToString(), $utf8)
+}
+
+function Render($spec, $dir, $bitK) {
+  if (-not @($spec.keep).Count) { throw 'the job has no video parts' }
+  $P = PlanEdit $spec
+  $total = $P.total
+  MakeAss $spec (Join-Path $dir 'job.ass') $total $P
+  $ci = [Globalization.CultureInfo]::InvariantCulture
+  $g = New-Object System.Text.StringBuilder
+  # whole frames picked by number, sound picked in frame-sized blocks, so picture and sound stay together
+  $pick = (@($P.segs | ForEach-Object { "gte(n,$($_.A))*lt(n,$($_.B))" }) -join '+')
+  [void]$g.Append("[0:v]setpts=PTS-STARTPTS,fps=30,select='${pick}',setpts=N/30/TB,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[vc];")
+  # G_1: voice.bin is a finished voice track (a Spanish edition) laid under the picture as it is;
+  # clean = room hum and hiss taken down before the cut
+  $hasVoice = Test-Path (Join-Path $dir 'voice.bin')
+  $off = if ($hasVoice) { 2 } else { 1 }
+  if ($hasVoice) { [void]$g.Append("[1:a]asetpts=PTS-STARTPTS,aresample=48000[ac];") }
+  else {
+    $cl = if ($spec.clean) { 'highpass=f=70,afftdn=nr=10:nf=-45:tn=1,' } else { '' }
+    [void]$g.Append("[0:a]asetpts=PTS-STARTPTS,aresample=48000,${cl}asetnsamples=n=1600:p=0,aselect='${pick}',asetpts=N/48000/TB[ac];")
+  }
+  $cur = 'vc'
+  # FILLFREE_1: fill the screen. When the studio measured empty bands around the picture it sends
+  # fill = { scale, x, y } (x right and y up, as shares of the frame); the picture is enlarged and
+  # re-centred so the bands fall outside the frame.
+  $fl = $spec.fill
+  if ($null -ne $fl -and (Num $fl.scale 1) -gt 1.01) {
+    $S = [Math]::Min(2.3, (Num $fl.scale 1)); $fw = 2 * [Math]::Floor(540 * $S); $fh = 2 * [Math]::Floor(960 * $S)
+    $fx = 0.0; $fy = 0.0; try { if ($null -ne $fl.x) { $fx = [double]$fl.x }; if ($null -ne $fl.y) { $fy = [double]$fl.y } } catch {}
+    $x0 = [int][Math]::Max(0, [Math]::Min($fw - 1080, [Math]::Round(($fw - 1080) / 2 - $fx * 1080)))
+    $y0 = [int][Math]::Max(0, [Math]::Min($fh - 1920, [Math]::Round(($fh - 1920) / 2 + $fy * 1920)))
+    [void]$g.Append("[vc]scale=${fw}:${fh},crop=1080:1920:${x0}:${y0}[vf];")
+    $cur = 'vf'
+  }
+  if (@($P.zoom).Count) {
+    $z = (@($P.zoom | ForEach-Object { 'between(t,' + ([double]$_[0]).ToString('0.###', $ci) + ',' + ([double]$_[1] - 0.001).ToString('0.###', $ci) + ')' }) -join '+')
+    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})))':h='2*trunc(960*(1+0.08*(${z})))':eval=frame,crop=1080:1920:(iw-1080)/2:(ih-1920)*0.3[vz];")
+    $cur = 'vz'
+  }
+  $bi = 0; $bIn = @()
+  foreach ($b in @($P.broll)) {
+    $bf = Join-Path $dir "b$bi.mp4"
+    try { & $curl -s -L --max-time 120 -o $bf $b.src } catch {}
+    if (-not (Test-Path $bf) -or (Get-Item $bf).Length -lt 50000) { continue }
+    $inN = $off + $bIn.Count; $bIn += "b$bi.mp4"
+    $bs = ([double]$b.s).ToString('0.###', $ci); $bl = ([double]$b.l).ToString('0.###', $ci); $be = ([double]$b.s + [double]$b.l).ToString('0.###', $ci)
+    [void]$g.Append("[${inN}:v]trim=0:${bl},fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setpts=PTS-STARTPTS+${bs}/TB[b$bi];[$cur][b$bi]overlay=enable='between(t,${bs},${be})':eof_action=pass[vb$bi];")
+    $cur = "vb$bi"; $bi++
+  }
+  [void]$g.Append("[$cur]ass=job.ass" + $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' }) + ",format=yuv420p[v];")
+  $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
+  $mIn = $off + $bIn.Count
+  if ($hasMusic) {
+    # G_1: the music sits fuller in the gaps and drops under the voice by itself
+    $vol = ([Math]::Max(0.06, [Math]::Min(0.3, (Num $spec.music.volume 0.3) * 0.6))).ToString('0.###', $ci)
+    [void]$g.Append("[${mIn}:a]volume=${vol}[m];[ac]asplit=2[av][sc];[m][sc]sidechaincompress=threshold=0.05:ratio=3:attack=15:release=350[md];[av][md]amix=inputs=2:duration=first:normalize=0[a]")
+  } else { [void]$g.Append('[ac]anull[a]') }
+  [IO.File]::WriteAllText((Join-Path $dir 'filter.txt'), $g.ToString(), $utf8)
+  $a = @('-y', '-v', 'error', '-i', 'src.bin')
+  if ($hasVoice) { $a += @('-i', 'voice.bin') }
+  foreach ($bf in $bIn) { $a += @('-i', $bf) }
+  if ($hasMusic) { $a += @('-stream_loop', '-1', '-i', 'music.mp3') }
+  $a += @((FcOpt), 'filter.txt', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'slow')
+  if ($bitK) { $a += @('-b:v', "${bitK}k", '-maxrate', "${bitK}k", '-bufsize', "$($bitK * 2)k") } else { $a += @('-crf', '17', '-maxrate', '6500k', '-bufsize', '13000k') }
+  $a += @('-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', 'out.mp4')
+  Push-Location $dir
+  try { $err = & ffmpeg @a 2>&1; if ($LASTEXITCODE -ne 0) { throw ('ffmpeg: ' + (($err | Out-String).Trim() -replace '\s+', ' ')) } }
+  finally { Pop-Location }
+  return $total
+}
+
+if ($SpecFile) {
+  # test on this machine only: render one job from a saved spec, contact no studio
+  $spec = Get-Content $SpecFile -Raw -Encoding UTF8 | ConvertFrom-Json; Tools
+  $dir = Join-Path $work 'spec-test'
+  if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  if (Test-Path -LiteralPath ([string]$spec.src)) { Copy-Item -LiteralPath ([string]$spec.src) (Join-Path $dir 'src.bin') } else { & $curl -s -L --max-time 900 -o (Join-Path $dir 'src.bin') (DriveUrl $spec.src) }
+  if ($spec.music -and $spec.music.src) { if (Test-Path -LiteralPath ([string]$spec.music.src)) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') } else { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src) } }
+  if ($spec.voice) { if (Test-Path -LiteralPath ([string]$spec.voice)) { Copy-Item -LiteralPath ([string]$spec.voice) (Join-Path $dir 'voice.bin') } else { & $curl -s -L --max-time 900 -o (Join-Path $dir 'voice.bin') (DriveUrl $spec.voice) } }
+  $total = Render $spec $dir 0
+  Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'spec-test-out.mp4') -Force
+  Copy-Item (Join-Path $dir 'job.ass') (Join-Path $root 'spec-test.ass') -Force
+  Say ("spec test done: wanted {0:0.0} s, file {1:0.0} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
+  return
+}
+
+$jobsDone = 0
+foreach ($st in $studios) {
+  while ($jobsDone -lt $MaxJobs) {
+    try { $n = Api $st @{ k = $st.key; do = 'next' } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
+    if (-not $n.ok) { Say "$($st.name): refused ($($n.why))"; break }
+    if (-not $n.job) { if (-not $Quiet) { Say "$($st.name): nothing waiting" }; break }
+    $spec = $n.spec; $dir = Join-Path $work $n.job
+    Say "$($st.name): job $($n.job) for post $($spec.post)"; Tools
+    try {
+      if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+      New-Item -ItemType Directory -Force $dir | Out-Null
+      & $curl -s -L --max-time 900 -o (Join-Path $dir 'src.bin') (DriveUrl $spec.src)
+      $probe = & ffprobe -v error -show_entries format=duration -of csv=p=0 (Join-Path $dir 'src.bin') 2>&1
+      $srcLen = 0.0; if (-not [double]::TryParse(([string]($probe | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$srcLen) -or $srcLen -le 0) { throw 'the original video would not open' }
+      # a part that runs past the end of the original is cut to the original's length
+      $fit = @(); foreach ($k in @($spec.keep)) { $ks = [double]$k.trim; $kl = [double]$k.length; if ($ks -ge $srcLen - 0.2) { continue }; if ($ks + $kl -gt $srcLen) { $k.length = [Math]::Round($srcLen - $ks - 0.05, 3) }; $fit += $k }
+      if ($fit.Count) { $spec.keep = $fit }
+      if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
+      if ($spec.voice) { & $curl -s -L --max-time 900 -o (Join-Path $dir 'voice.bin') (DriveUrl $spec.voice); if ((Get-Item (Join-Path $dir 'voice.bin')).Length -lt 20000) { throw 'the Spanish voice would not download' } }
+      $total = Render $spec $dir 0
+      $out = Join-Path $dir 'out.mp4'
+      if ((Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
+      $olen = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $out | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$olen)
+      if ([Math]::Abs($olen - $total) -gt 1.5) { throw "the finished video is $olen s, wanted $total s" }
+      $up = & $curl -s --max-time 1200 -X PUT -H 'Content-Type: video/mp4' -T $out $n.upload
+      $fileId = (($up -join '') | ConvertFrom-Json).id
+      if (-not $fileId) { throw ('the upload did not finish: ' + (($up -join '') -replace '\s+', ' ')) }
+      $d = Api $st @{ k = $st.key; do = 'done'; job = $n.job; file = $fileId; secs = $olen }
+      Say ("  done: {0:0.0} s, {1:0.0} MB, file {2}, swapped onto the post: {3}" -f $olen, ((Get-Item $out).Length / 1MB), $fileId, $d.swapped)
+      if (-not $cloud) { Copy-Item $out (Join-Path $root ("last-$($st.name)-post-$($spec.post).mp4")) -Force }
+      Remove-Item $dir -Recurse -Force
+    } catch {
+      $why = [string]$_.Exception.Message; if ($why.Length -gt 280) { $why = $why.Substring(0, 280) }
+      Say "  FAILED: $why"
+      try { [void](Api $st @{ k = $st.key; do = 'fail'; job = $n.job; why = $why }) } catch {}
+    }
+    $jobsDone++
+  }
+}
+# heartbeat for the scheduled run: when the free editor last checked the studios
+if ($Quiet) { Set-Content -Path (Join-Path $root "last-check.txt") -Value ("{0}  checked {1} studios, {2} jobs done" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $studios.Count, $jobsDone) -Encoding utf8 }

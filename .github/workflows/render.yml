@@ -1,0 +1,33 @@
+name: Free editor
+
+# Checks every studio for videos waiting to be edited and renders them.
+# Runs twice an hour by itself, and any time from the "Run workflow" button.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [render]
+
+# one run at a time; a second run waits instead of taking the same video
+concurrency:
+  group: free-editor
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Edit the waiting videos
+        shell: pwsh
+        env:
+          STUDIOS_JSON: ${{ secrets.STUDIOS_JSON }}
+        run: |
+          if (-not $env:STUDIOS_JSON) { throw 'The STUDIOS_JSON secret is not set.' }
+          ./render-worker.ps1 -MaxJobs 12 -Quiet
+          Get-Content ./last-check.txt
