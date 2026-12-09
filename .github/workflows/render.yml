@@ -1,4 +1,4 @@
-name: Free editor
+﻿name: Free editor
 
 # Checks every studio for videos waiting to be edited and renders them.
 # Runs twice an hour by itself, and any time from the "Run workflow" button.
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Edit the waiting videos
         shell: pwsh
         env:

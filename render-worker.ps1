@@ -16,6 +16,8 @@ $cloud = [bool]$env:GITHUB_ACTIONS
 $studios = @(); if (-not $SpecFile) { if ($env:STUDIOS_JSON) { $studios = $env:STUDIOS_JSON | ConvertFrom-Json } else { $studios = Get-Content (Join-Path $root "studios.json") -Raw | ConvertFrom-Json } }
 # fonts: Windows has its own; the cloud machine gets free look-alikes when the first job arrives
 $FONT = if ($isWin) { @{ head = 'Comic Sans MS'; cap = 'Segoe UI Black'; box = 'Arial Black'; serif = 'Georgia'; clean = 'Segoe UI Semibold' } } else { @{ head = 'Comic Neue'; cap = 'Montserrat Black'; box = 'Montserrat ExtraBold'; serif = 'Playfair Display'; clean = 'Montserrat SemiBold' } }
+# the cloud log is public: studios are numbered there, never named
+if ($cloud) { for ($si = 0; $si -lt @($studios).Count; $si++) { $studios[$si].name = 'studio ' + ($si + 1) } }
 $toolsReady = $isWin
 function Tools {
   if ($script:toolsReady) { return }
@@ -34,7 +36,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) 'studio-render'
 New-Item -ItemType Directory -Force $work | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $logFile = Join-Path $root 'render-worker.log'
-function Say($t) { $line = ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $t); Add-Content -Path $logFile -Value $line -Encoding utf8; $line }
+function Say($t) { if ($cloud) { $t = ([string]$t) -replace '[A-Za-z0-9_\-]{20,}', '[saved]' }; $line = ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $t); Add-Content -Path $logFile -Value $line -Encoding utf8; $line }
 
 function Api($st, $body) {
   $tmp = [IO.Path]::GetTempFileName()
