@@ -4,7 +4,7 @@ name: Free editor
 # Runs every 5 minutes by itself (free on a public repository), and any time from the "Run workflow" button.
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '2-59/5 * * * *'
   workflow_dispatch:
     inputs:
       selftest:
@@ -51,6 +51,7 @@ jobs:
           $spec = @{ post = 'selftest'; src = "$PWD/test-src.mp4"; head = 'Cloud test'; wordCaps = $true
             keep = @(@{ start = 0; trim = 0; length = 13.5 }); words = $words; caps = @(); broll = @()
             titles = @(@{ s = 2; l = 2; t = 'A title'; pos = 'center' })
+            open = @(7.6, 12.0); only = @(@(0.4, 4.9), @(7.6, 12.0))
             look = @{ head = 'above'; cap = 'outline'; headFont = 'serif' } }
           $spec | ConvertTo-Json -Depth 8 | Set-Content ./spec.json -Encoding utf8
           ./render-worker.ps1 -SpecFile ./spec.json

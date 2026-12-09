@@ -70,43 +70,75 @@ function PlanEdit($spec) {
   $keep = @($spec.keep | Sort-Object { [double]$_.start })
   $words = @(); foreach ($w in @($spec.words)) { if ($null -ne $w -and @($w).Count -ge 3) { $words += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; w = [string]$w[2] } } }
   $tight = ($words.Count -gt 0 -and [string]$look.tight -ne 'off')
-  $raw = @()   # pieces in the original's seconds: s, e, and the words inside
-  foreach ($k in $keep) {
-    $ks = [double]$k.trim; $ke = $ks + [double]$k.length
-    $in = @(); if ($tight) { $in = @($words | Where-Object { $_.s -ge $ks - 0.06 -and $_.e -le $ke + 0.06 }) }
-    if (-not $in.Count) { $raw += [pscustomobject]@{ s = $ks; e = $ke; w = @() }; continue }
-    $run = $null; $prevEnd = $ks; $skipped = $false
-    foreach ($w in $in) {
-      if ($w.w -match '^(u+h*m*|u+m+|e+r+m*|a+h+|h+m+|m+)[,.]?$') { $skipped = $true; continue }
-      $gap = if ($run) { $w.s - $run.last } else { 0 }
-      if ($run -and ($gap -gt 0.4 -or ($skipped -and $gap -gt 0.15))) {
-        $run.e = [Math]::Min($ke, $run.last + 0.15); $raw += $run; $prevEnd = $run.e; $run = $null
+  # OPEN_1 / TRIM_1: the studio may send, in the original's seconds and always as whole sentences,
+  #   open = [s, e]            the sentence the finished video opens on (it is moved to the front)
+  #   only = [[s, e], ...]     the sentences that stay; everything else said is left out
+  # Both need the heard words. A sentence is never cut inside: pieces start and end between words.
+  $only = @(); foreach ($r in @($spec.only)) { if ($null -ne $r -and @($r).Count -ge 2 -and [double]$r[1] -gt [double]$r[0]) { $only += , @([double]$r[0], [double]$r[1]) } }
+  $open = $null; if ($null -ne $spec.open -and @($spec.open).Count -ge 2) { $os = [double]$spec.open[0]; $oe = [double]$spec.open[1]; if ($oe - $os -ge 0.8 -and $oe - $os -le 12) { $open = @($os, $oe) } }
+  if (-not $tight) { $only = @(); $open = $null }
+  $build = {
+    param($useOnly)
+    $raw = @()   # pieces in the original's seconds: s, e, the words inside, and z (-1 = the opening sentence)
+    foreach ($k in $keep) {
+      $ks = [double]$k.trim; $ke = $ks + [double]$k.length
+      $in = @(); if ($tight) { $in = @($words | Where-Object { $_.s -ge $ks - 0.06 -and $_.e -le $ke + 0.06 }) }
+      if (-not $in.Count) { $raw += [pscustomobject]@{ s = $ks; e = $ke; w = @(); z = 1 }; continue }
+      $run = $null; $prevEnd = $ks; $skipped = $false; $pw = $ks
+      foreach ($w in $in) {
+        if ($w.w -match '^(u+h*m*|u+m+|e+r+m*|a+h+|h+m+|m+)[,.]?$') { $skipped = $true; $pw = $w.e; continue }
+        $mid = ($w.s + $w.e) / 2; $z = 1
+        if ($open -and $mid -ge $open[0] -and $mid -lt $open[1]) { $z = -1 }
+        elseif ($useOnly -and $only.Count) { $z = 0; for ($oi = 0; $oi -lt $only.Count; $oi++) { if ($mid -ge $only[$oi][0] -and $mid -lt $only[$oi][1]) { $z = $oi + 2; break } } }
+        $gap = if ($run) { $w.s - $run.last } else { 0 }
+        if ($run -and ($z -ne $run.z -or $gap -gt 0.4 -or ($skipped -and $gap -gt 0.15))) {
+          $run.e = [Math]::Min($ke, [Math]::Min($run.last + 0.15, [Math]::Max($run.last, $w.s - 0.02))); $raw += $run; $prevEnd = $run.e; $run = $null
+        }
+        if ($z -eq 0) { $pw = $w.e; $skipped = $false; continue }
+        if (-not $run) { $run = [pscustomobject]@{ s = [Math]::Max($prevEnd, [Math]::Max($ks, [Math]::Max($w.s - 0.1, [Math]::Min($w.s, $pw)))); e = 0.0; last = 0.0; w = @(); z = $z } }
+        $run.w += $w; $run.last = $w.e; $skipped = $false; $pw = $w.e
       }
-      if (-not $run) { $run = [pscustomobject]@{ s = [Math]::Max($prevEnd, [Math]::Max($ks, $w.s - 0.1)); e = 0.0; last = 0.0; w = @() } }
-      $run.w += $w; $run.last = $w.e; $skipped = $false
+      if ($run) { $run.e = [Math]::Min($ke, $run.last + 0.2); $raw += $run }
     }
-    if ($run) { $run.e = [Math]::Min($ke, $run.last + 0.2); $raw += $run }
+    $sg = @(); $fr = 0; $lastB = 0
+    foreach ($r in $raw) {
+      $A = [Math]::Max($lastB, [int][Math]::Round($r.s * 30)); $B = [int][Math]::Round($r.e * 30)
+      if ($B - $A -lt 2) { continue }
+      $sg += [pscustomobject]@{ A = $A; B = $B; s = $A / 30.0; e = $B / 30.0; n = $fr / 30.0; c = $fr; w = $r.w; z = $r.z }
+      $fr += ($B - $A); $lastB = $B
+    }
+    return [pscustomobject]@{ segs = $sg; frames = $fr }
   }
-  $segs = @(); $at = 0; $lastB = 0
-  foreach ($r in $raw) {
-    $A = [Math]::Max($lastB, [int][Math]::Round($r.s * 30)); $B = [int][Math]::Round($r.e * 30)
-    if ($B - $A -lt 2) { continue }
-    $segs += [pscustomobject]@{ A = $A; B = $B; s = $A / 30.0; e = $B / 30.0; n = $at / 30.0; w = $r.w }
-    $at += ($B - $A); $lastB = $B
-  }
+  $built = & $build $true
+  # a trim that would leave under 8 seconds is not trusted: keep everything that was said
+  if ($only.Count -and $built.frames -lt 240) { $built = & $build $false; $only = @() }
+  $segs = @($built.segs); $at = $built.frames
   if (-not $segs.Count) { throw 'the job has no video parts' }
   $total = $at / 30.0
+  # the opening sentence goes first; the rest follows in the order it was said
+  $move = $null
+  $first = @($segs | Where-Object { $_.z -eq -1 })
+  if ($first.Count -and $segs[0].z -ne -1) {
+    $ma = [int]$first[0].c; $mb = [int]($first[-1].c + ($first[-1].B - $first[-1].A))
+    $move = [pscustomobject]@{ a = $ma; b = $mb; frames = $at }
+    foreach ($g in $segs) { if ($g.z -eq -1) { $g.n = ($g.c - $ma) / 30.0 } elseif ($g.c -lt $ma) { $g.n = ($g.c + ($mb - $ma)) / 30.0 } }
+    $segs = @($segs | Sort-Object { [double]$_.n })
+  }
   # old timeline (the studio's) -> original seconds -> new timeline
   $toNew = {
     param($t)
     $o = -1.0; foreach ($k in $keep) { $st = [double]$k.start; if ($t -ge $st - 0.001 -and $t -lt $st + [double]$k.length) { $o = [double]$k.trim + ($t - $st); break } }
     if ($o -lt 0) { return [Math]::Min($total, [double]$t) }
-    foreach ($g in $segs) { if ($o -lt $g.s) { return $g.n }; if ($o -lt $g.e) { return $g.n + ($o - $g.s) } }
-    return $total
+    foreach ($g in $segs) { if ($o -ge $g.s -and $o -lt $g.e) { return $g.n + ($o - $g.s) } }
+    # the moment itself was cut: use the next piece said after it, unless that sentence was left out
+    $nx = $null; foreach ($g in $segs) { if ($g.s -gt $o -and ($null -eq $nx -or $g.s -lt $nx.s)) { $nx = $g } }
+    if ($null -eq $nx) { if ($only.Count) { return -1.0 }; return $total }
+    if ($only.Count -and $nx.s - $o -gt 1.0) { return -1.0 }
+    return $nx.n
   }
-  $P = [pscustomobject]@{ segs = $segs; total = $total; tight = $tight; titles = @(); caps = @(); wcaps = @(); broll = @(); zoom = @() }
-  foreach ($t in @($spec.titles)) { if ($null -eq $t) { continue }; $ns = if ($tight) { & $toNew ([double]$t.s) } else { [double]$t.s }; $P.titles += [pscustomobject]@{ s = $ns; l = [double]$t.l; t = $t.t; pos = $t.pos } }
-  foreach ($b in @($spec.broll)) { if ($null -eq $b -or -not $b.src) { continue }; $ns = if ($tight) { & $toNew ([double]$b.s) } else { [double]$b.s }; if ($ns -lt 2.5 -or $ns + [double]$b.l -gt $total - 3) { continue }; $P.broll += [pscustomobject]@{ s = $ns; l = [double]$b.l; src = [string]$b.src } }
+  $P = [pscustomobject]@{ segs = $segs; total = $total; tight = $tight; titles = @(); caps = @(); wcaps = @(); broll = @(); zoom = @(); move = $move }
+  foreach ($t in @($spec.titles)) { if ($null -eq $t) { continue }; $ns = if ([double]$t.s -lt 0.3) { 0.0 } elseif ($tight) { & $toNew ([double]$t.s) } else { [double]$t.s }; if ($ns -lt 0) { continue }; $P.titles += [pscustomobject]@{ s = $ns; l = [double]$t.l; t = $t.t; pos = $t.pos } }
+  foreach ($b in @($spec.broll)) { if ($null -eq $b -or -not $b.src) { continue }; $ns = if ($tight) { & $toNew ([double]$b.s) } else { [double]$b.s }; if ($ns -lt 0) { continue }; if ($ns -lt 2.5 -or $ns + [double]$b.l -gt $total - 3) { continue }; $P.broll += [pscustomobject]@{ s = $ns; l = [double]$b.l; src = [string]$b.src } }
   # G_1: finalWords are words already timed on the finished video (a Spanish edition's voice)
   $fw = @(); foreach ($w in @($spec.finalWords)) { if ($null -ne $w -and @($w).Count -ge 3) { $fw += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; t = (Clean ([string]$w[2])) } } }
   if ($fw.Count -or ($tight -and $spec.wordCaps)) {
@@ -123,7 +155,7 @@ function PlanEdit($spec) {
       }
     }
   } else {
-    foreach ($c in @($spec.caps)) { if ($null -eq $c) { continue }; $ns = if ($tight) { & $toNew ([double]$c.s) } else { [double]$c.s }; $P.caps += [pscustomobject]@{ s = $ns; l = [double]$c.l; t = $c.t } }
+    foreach ($c in @($spec.caps)) { if ($null -eq $c) { continue }; $ns = if ($tight) { & $toNew ([double]$c.s) } else { [double]$c.s }; if ($ns -lt 0) { continue }; $P.caps += [pscustomobject]@{ s = $ns; l = [double]$c.l; t = $c.t } }
   }
   if ($tight -and [string]$look.zoom -ne 'off') {
     # a gentle push-in on every other beat, changing only at a cut and at most every 3.5 seconds
@@ -203,15 +235,28 @@ function Render($spec, $dir, $bitK) {
   $g = New-Object System.Text.StringBuilder
   # whole frames picked by number, sound picked in frame-sized blocks, so picture and sound stay together
   $pick = (@($P.segs | ForEach-Object { "gte(n,$($_.A))*lt(n,$($_.B))" }) -join '+')
-  [void]$g.Append("[0:v]setpts=PTS-STARTPTS,fps=30,select='${pick}',setpts=N/30/TB,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[vc];")
+  [void]$g.Append("[0:v]setpts=PTS-STARTPTS,fps=30,select='${pick}',setpts=N/30/TB,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[vc0];")
+  # OPEN_1: the picked frames are in the order they were said; the opening sentence is lifted to the front
+  $hasVoice = Test-Path (Join-Path $dir 'voice.bin')
+  $mv = $P.move; if ($hasVoice) { $mv = $null }
+  $mvParts = @(); if ($mv) { $mvParts += , @($mv.a, $mv.b); if ($mv.a -gt 0) { $mvParts += , @(0, $mv.a) }; if ($mv.b -lt $mv.frames) { $mvParts += , @($mv.b, $mv.frames) } }
+  if ($mvParts.Count -ge 2) {
+    $mn = $mvParts.Count; [void]$g.Append("[vc0]split=$mn" + ((0..($mn - 1) | ForEach-Object { "[vs$_]" }) -join '') + ';')
+    for ($mi = 0; $mi -lt $mn; $mi++) { [void]$g.Append("[vs$mi]trim=start_frame=$($mvParts[$mi][0]):end_frame=$($mvParts[$mi][1]),setpts=PTS-STARTPTS[vm$mi];") }
+    [void]$g.Append(((0..($mn - 1) | ForEach-Object { "[vm$_]" }) -join '') + "concat=n=${mn}:v=1:a=0[vc];")
+  } else { [void]$g.Append('[vc0]null[vc];') }
   # G_1: voice.bin is a finished voice track (a Spanish edition) laid under the picture as it is;
   # clean = room hum and hiss taken down before the cut
-  $hasVoice = Test-Path (Join-Path $dir 'voice.bin')
   $off = if ($hasVoice) { 2 } else { 1 }
   if ($hasVoice) { [void]$g.Append("[1:a]asetpts=PTS-STARTPTS,aresample=48000[ac];") }
   else {
     $cl = if ($spec.clean) { 'highpass=f=70,afftdn=nr=10:nf=-45:tn=1,' } else { '' }
-    [void]$g.Append("[0:a]asetpts=PTS-STARTPTS,aresample=48000,${cl}asetnsamples=n=1600:p=0,aselect='${pick}',asetpts=N/48000/TB[ac];")
+    [void]$g.Append("[0:a]asetpts=PTS-STARTPTS,aresample=48000,${cl}asetnsamples=n=1600:p=0,aselect='${pick}',asetpts=N/48000/TB[ac0];")
+    if ($mvParts.Count -ge 2) {
+      $mn = $mvParts.Count; [void]$g.Append("[ac0]asplit=$mn" + ((0..($mn - 1) | ForEach-Object { "[as$_]" }) -join '') + ';')
+      for ($mi = 0; $mi -lt $mn; $mi++) { [void]$g.Append("[as$mi]atrim=start_sample=$($mvParts[$mi][0] * 1600):end_sample=$($mvParts[$mi][1] * 1600),asetpts=PTS-STARTPTS[am$mi];") }
+      [void]$g.Append(((0..($mn - 1) | ForEach-Object { "[am$_]" }) -join '') + "concat=n=${mn}:v=0:a=1[ac];")
+    } else { [void]$g.Append('[ac0]anull[ac];') }
   }
   $cur = 'vc'
   # FILLFREE_1: fill the screen. When the studio measured empty bands around the picture it sends
