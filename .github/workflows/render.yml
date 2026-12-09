@@ -1,4 +1,4 @@
-﻿name: Free editor
+name: Free editor
 
 # Checks every studio for videos waiting to be edited and renders them.
 # Runs twice an hour by itself, and any time from the "Run workflow" button.
@@ -41,10 +41,10 @@ jobs:
         if: ${{ inputs.selftest }}
         shell: pwsh
         run: |
-          sudo apt-get update -qq | Out-Null
-          sudo apt-get install -y -qq ffmpeg fonts-comic-neue fonts-montserrat fonts-playfair-display | Out-Null
+          # the worker installs its own tools, exactly as it would for a real job
+          ./render-worker.ps1 -ToolsOnly
           ffmpeg -version | Select-Object -First 1
-          foreach ($f in 'Comic Neue', 'Montserrat Black', 'Montserrat ExtraBold', 'Playfair Display', 'Montserrat SemiBold') { "font {0} -> {1}" -f $f, (fc-match $f) }
+          foreach ($f in 'Comic Neue', 'Montserrat Black', 'Montserrat ExtraBold', 'DejaVu Serif', 'Montserrat SemiBold') { "font {0} -> {1}" -f $f, (fc-match $f) }
           ffmpeg -y -v error -f lavfi -i "testsrc2=size=1080x1920:rate=30:duration=14" -f lavfi -i "sine=frequency=330:duration=14" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest "$PWD/test-src.mp4"
           $words = @(); $say = 'this is a made up test of the free editor in the cloud today'.Split(' ')
           for ($i = 0; $i -lt $say.Count; $i++) { $s = 0.5 + $i * 0.9; $words += , @($s, ($s + 0.6), $say[$i]) }

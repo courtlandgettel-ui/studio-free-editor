@@ -3,7 +3,7 @@
 # into that studio's Drive video folder through the upload link the studio hands over, and
 # reports back. Costs nothing to run. Studios and their worker keys are in studios.json
 # beside this file. Run:  powershell -ExecutionPolicy Bypass -File render-worker.ps1
-param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet)
+param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet, [switch]$ToolsOnly)
 $ErrorActionPreference = 'Stop'
 # G_1: the studios answer in UTF-8; without this, accented letters (Spanish captions) arrive broken
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -13,16 +13,17 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $isWin = ($env:OS -eq 'Windows_NT')
 $curl = if ($isWin) { 'curl.exe' } else { 'curl' }
 $cloud = [bool]$env:GITHUB_ACTIONS
-$studios = @(); if (-not $SpecFile) { if ($env:STUDIOS_JSON) { $studios = $env:STUDIOS_JSON | ConvertFrom-Json } else { $studios = Get-Content (Join-Path $root "studios.json") -Raw | ConvertFrom-Json } }
+$studios = @(); if (-not $SpecFile -and -not $ToolsOnly) { if ($env:STUDIOS_JSON) { $studios = $env:STUDIOS_JSON | ConvertFrom-Json } else { $studios = Get-Content (Join-Path $root "studios.json") -Raw | ConvertFrom-Json } }
 # fonts: Windows has its own; the cloud machine gets free look-alikes when the first job arrives
-$FONT = if ($isWin) { @{ head = 'Comic Sans MS'; cap = 'Segoe UI Black'; box = 'Arial Black'; serif = 'Georgia'; clean = 'Segoe UI Semibold' } } else { @{ head = 'Comic Neue'; cap = 'Montserrat Black'; box = 'Montserrat ExtraBold'; serif = 'Playfair Display'; clean = 'Montserrat SemiBold' } }
+$FONT = if ($isWin) { @{ head = 'Comic Sans MS'; cap = 'Segoe UI Black'; box = 'Arial Black'; serif = 'Georgia'; clean = 'Segoe UI Semibold' } } else { @{ head = 'Comic Neue'; cap = 'Montserrat Black'; box = 'Montserrat ExtraBold'; serif = 'DejaVu Serif'; clean = 'Montserrat SemiBold' } }
 # the cloud log is public: studios are numbered there, never named
 if ($cloud) { for ($si = 0; $si -lt @($studios).Count; $si++) { $studios[$si].name = 'studio ' + ($si + 1) } }
 $toolsReady = $isWin
 function Tools {
   if ($script:toolsReady) { return }
   & sudo apt-get update -qq 2>&1 | Out-Null
-  & sudo apt-get install -y -qq ffmpeg fonts-comic-neue fonts-montserrat fonts-playfair-display 2>&1 | Out-Null
+  # one package at a time: a font that is missing must never stop ffmpeg from installing
+  foreach ($pk in 'ffmpeg', 'fonts-comic-neue', 'fonts-montserrat', 'fonts-dejavu-core') { & sudo apt-get install -y -qq $pk 2>&1 | Out-Null }
   if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { throw 'ffmpeg would not install on the cloud machine' }
   $script:toolsReady = $true
 }
@@ -262,6 +263,7 @@ function Render($spec, $dir, $bitK) {
   return $total
 }
 
+if ($ToolsOnly) { Tools; return }
 if ($SpecFile) {
   # test on this machine only: render one job from a saved spec, contact no studio
   $spec = Get-Content $SpecFile -Raw -Encoding UTF8 | ConvertFrom-Json; Tools
