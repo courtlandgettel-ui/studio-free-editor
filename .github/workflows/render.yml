@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: '7,37 * * * *'
   workflow_dispatch:
+    inputs:
+      selftest:
+        description: 'Self-test: edit a made-up test video here, touch no studio'
+        type: boolean
+        default: false
   repository_dispatch:
     types: [render]
 
@@ -24,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Edit the waiting videos
+        if: ${{ !inputs.selftest }}
         shell: pwsh
         env:
           STUDIOS_JSON: ${{ secrets.STUDIOS_JSON }}
@@ -31,3 +37,33 @@ jobs:
           if (-not $env:STUDIOS_JSON) { throw 'The STUDIOS_JSON secret is not set.' }
           ./render-worker.ps1 -MaxJobs 12 -Quiet
           Get-Content ./last-check.txt
+      - name: Self-test with a made-up video
+        if: ${{ inputs.selftest }}
+        shell: pwsh
+        run: |
+          sudo apt-get update -qq | Out-Null
+          sudo apt-get install -y -qq ffmpeg fonts-comic-neue fonts-montserrat fonts-playfair-display | Out-Null
+          ffmpeg -version | Select-Object -First 1
+          foreach ($f in 'Comic Neue', 'Montserrat Black', 'Montserrat ExtraBold', 'Playfair Display', 'Montserrat SemiBold') { "font {0} -> {1}" -f $f, (fc-match $f) }
+          ffmpeg -y -v error -f lavfi -i "testsrc2=size=1080x1920:rate=30:duration=14" -f lavfi -i "sine=frequency=330:duration=14" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest "$PWD/test-src.mp4"
+          $words = @(); $say = 'this is a made up test of the free editor in the cloud today'.Split(' ')
+          for ($i = 0; $i -lt $say.Count; $i++) { $s = 0.5 + $i * 0.9; $words += , @($s, ($s + 0.6), $say[$i]) }
+          $spec = @{ post = 'selftest'; src = "$PWD/test-src.mp4"; head = 'Cloud test'; wordCaps = $true
+            keep = @(@{ start = 0; trim = 0; length = 13.5 }); words = $words; caps = @(); broll = @()
+            titles = @(@{ s = 2; l = 2; t = 'A title'; pos = 'center' })
+            look = @{ head = 'above'; cap = 'outline'; headFont = 'serif' } }
+          $spec | ConvertTo-Json -Depth 8 | Set-Content ./spec.json -Encoding utf8
+          ./render-worker.ps1 -SpecFile ./spec.json
+          "finished video seconds: " + (ffprobe -v error -show_entries format=duration -of csv=p=0 ./spec-test-out.mp4)
+          "finished video MB: " + [Math]::Round((Get-Item ./spec-test-out.mp4).Length / 1MB, 2)
+          Select-String -Path ./spec-test.ass -Pattern '^Style' | ForEach-Object { $_.Line.Substring(0, 45) }
+          ffmpeg -y -v error -ss 3 -i ./spec-test-out.mp4 -frames:v 1 -vf scale=540:-1 ./frame.jpg
+      - name: Keep the self-test result
+        if: ${{ inputs.selftest }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest
+          path: |
+            spec-test-out.mp4
+            frame.jpg
+          retention-days: 3
