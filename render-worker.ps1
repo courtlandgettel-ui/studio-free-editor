@@ -26,7 +26,17 @@ function Tools {
   foreach ($pk in 'ffmpeg', 'fonts-comic-neue', 'fonts-montserrat', 'fonts-dejavu-core') { & sudo apt-get install -y -qq $pk 2>&1 | Out-Null }
   if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { throw 'ffmpeg would not install on the cloud machine' }
   # BEHIND_1: the free person cut-out. If it will not install, videos still render with the normal effects.
-  try { & sudo apt-get install -y -qq libgl1 libglib2.0-0 2>&1 | Out-Null; & python3 -m pip install --quiet --user --break-system-packages mediapipe==0.10.21 2>&1 | Out-Null } catch {}
+  # Each install has a time limit, so a stuck download can never stall a run.
+  try {
+    $script:matteNote = [string](& python3 -c "import mediapipe, cv2; print('ok')" 2>&1 | Select-Object -Last 1)
+    if ($script:matteNote.Trim() -ne 'ok') {
+      & timeout 120 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 2>&1 | Out-Null
+      $pi = [string](& timeout 240 python3 -m pip install --quiet --no-input --disable-pip-version-check --user --break-system-packages mediapipe==0.10.21 2>&1 | Select-Object -Last 1)
+      $script:matteNote = [string](& timeout 60 python3 -c "import mediapipe, cv2; print('ok')" 2>&1 | Select-Object -Last 1)
+      if ($script:matteNote.Trim() -ne 'ok') { $script:matteNote = ('install: ' + $pi + ' | import: ' + $script:matteNote) }
+    }
+    'cut-out tool: ' + ($script:matteNote -replace '\s+', ' ')
+  } catch { 'cut-out tool: not installed (' + $_.Exception.Message + ')' }
   $script:toolsReady = $true
 }
 # BEHIND_1: where Python with MediaPipe lives, or nothing when this machine has none
