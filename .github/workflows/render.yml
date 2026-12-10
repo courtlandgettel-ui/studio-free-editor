@@ -44,6 +44,7 @@ jobs:
           # the worker installs its own tools, exactly as it would for a real job
           ./render-worker.ps1 -ToolsOnly
           ffmpeg -version | Select-Object -First 1
+          "cut-out tool: " + ((python3 -c "import mediapipe, cv2; print('ok', mediapipe.__version__)" 2>&1 | Select-Object -Last 1) -replace '\s+', ' ')
           foreach ($f in 'Comic Neue', 'Montserrat Black', 'Montserrat ExtraBold', 'DejaVu Serif', 'Montserrat SemiBold') { "font {0} -> {1}" -f $f, (fc-match $f) }
           ffmpeg -y -v error -f lavfi -i "testsrc2=size=1080x1920:rate=30:duration=14" -f lavfi -i "sine=frequency=330:duration=14" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest "$PWD/test-src.mp4"
           $words = @(); $say = 'this is a made up test of the free editor in the cloud today'.Split(' ')
@@ -82,6 +83,7 @@ jobs:
           if ((Test-Path ./person.jpg) -and (Get-Item ./person.jpg).Length -gt 20000) {
             ffmpeg -y -v error -loop 1 -framerate 30 -t 14 -i ./person.jpg -f lavfi -i "sine=frequency=330:duration=14" -vf "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest "$PWD/test-person.mp4"
             $spec.src = "$PWD/test-person.mp4"; $spec.keep = @(@{ start = 0; trim = 0; length = 13.5 })
+            "cut-out direct: " + ((python3 ./matte.py "$PWD/test-person.mp4" "$PWD/matte-check.mp4" 2>&1 | Select-Object -Last 1) -replace '\s+', ' ')
             $spec.fx = @{ names = @('colourframe', 'bigword'); color = '#B07A57'; accent = '#E86AA6'; word = 'test'; tag = 'behind' }
             $spec | ConvertTo-Json -Depth 8 | Set-Content ./spec.json -Encoding utf8
             ./render-worker.ps1 -SpecFile ./spec.json
