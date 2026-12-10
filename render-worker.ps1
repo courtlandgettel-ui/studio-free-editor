@@ -259,6 +259,78 @@ function GetSrc($src) {
   Move-Item $part $f -Force
   return $f
 }
+# FX_1: named effects learned from an owner's reference reel. The studio sends fx = { names, color, accent, word, tag,
+# line, card, ask }; the worker places each one in its own stretch of the finished video. A studio whose saved look
+# lists no effects sends nothing and its videos come out exactly as before.
+#   punch       a quick push-in, twice
+#   colourframe the picture steps back into a frame on a flat colour, one script word above it
+#   bigword     one big word above the head that changes colour part-way
+#   lettermask  the picture shows only through giant block letters on a flat colour
+#   wallfall    a wall of stills from the same video falls behind the framed picture
+#   strip       a strip of stills from the same video crosses at chest level
+#   card        a note card slides up, holds a line of text, slides away
+#   endcard     the last frame freezes, blurs and greys under a closing question
+function FxHex($h, $d) { $x = ([string]$h).TrimStart('#'); if ($x -notmatch '^[0-9A-Fa-f]{6}$') { $x = $d }; return $x.ToUpper() }
+function FxWrap($t, $n) { $out = @(); $line = ''; foreach ($w in ((Clean $t) -split '\s+')) { if (-not $w) { continue }; if ($line -and ($line.Length + 1 + $w.Length) -gt $n) { $out += $line; $line = $w } else { $line = if ($line) { "$line $w" } else { $w } } }; if ($line) { $out += $line }; return $out }
+function PlanFx($spec, $total) {
+  $R = [pscustomobject]@{ list = @(); punch = @(); endLen = 0.0; color = 'A65A44'; accent = 'F7A8C4' }
+  $fx = $spec.fx; if ($null -eq $fx -or $spec.voice) { return $R }
+  $R.color = FxHex $fx.color 'A65A44'; $R.accent = FxHex $fx.accent 'F7A8C4'
+  $names = @(); foreach ($n in @($fx.names)) { $n = ([string]$n).ToLower().Trim(); if ($n -and $names -notcontains $n) { $names += $n } }
+  if (-not $names.Count -or $total -lt 8) { return $R }
+  $need = @{ bigword = 'word'; lettermask = 'line'; card = 'card'; endcard = 'ask' }
+  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6 }
+  $body = @(); foreach ($n in $names) { if (-not $len.ContainsKey($n)) { continue }; if ($need.ContainsKey($n) -and -not (Clean $fx.($need[$n]))) { continue }; $body += $n }
+  if ($names -contains 'punch') { foreach ($f in 0.1, 0.86) { $s = [Math]::Round($total * $f, 2); if ($s -gt 1 -and $s + 1.4 -lt $total - 0.3) { $R.punch += , @($s, ($s + 1.4)) } } }
+  if ($names -contains 'endcard' -and (Clean $fx.ask)) { $R.endLen = 2.6 }
+  $a = 1.5; $b = $total - 1.2; $max = [int][Math]::Floor(($b - $a) / 4.5); if ($body.Count -gt $max) { $body = @($body | Select-Object -First ([Math]::Max(0, $max))) }
+  if ($body.Count) {
+    $slot = ($b - $a) / $body.Count
+    for ($i = 0; $i -lt $body.Count; $i++) { $n = $body[$i]; $l = [Math]::Min($len[$n], $slot * 0.8); $s = [Math]::Round($a + $i * $slot + ($slot - $l) * 0.35, 2); $R.list += [pscustomobject]@{ n = $n; s = $s; e = [Math]::Round($s + $l, 2) } }
+  }
+  return $R
+}
+function FxAss($spec, $F, $path, $total, $maskPath) {
+  # the words of the effects ride in the same caption file, so they use the same fonts on this PC and in the cloud
+  $fx = $spec.fx; $ev = @(); $mk = @()
+  $acc = AssColor $F.accent; $capMid = ([string]$spec.look.capPlace -eq 'mid')
+  foreach ($x in @($F.list)) {
+    $s = T $x.s; $e = T $x.e
+    if ($x.n -eq 'bigword') {
+      $w = (Clean $fx.word); if ($w.Length -gt 9) { $w = $w.Substring(0, 9) }; $fs = [Math]::Min(230, [Math]::Floor(1000 / ([Math]::Max(3, $w.Length) * 0.5))); $m = T ($x.s + ($x.e - $x.s) * 0.6)
+      $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,340)\fn{2}\i1\b1\fs{3}\bord0\shad0\c&H00161616&\fad(150,0)}}{4}' -f $s, $m, $FONT.serif, $fs, $w.ToLower())
+      $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,340)\fn{2}\i1\b1\fs{3}\bord0\shad0\c{5}\fad(0,150)}}{4}' -f $m, $e, $FONT.serif, $fs, $w.ToLower(), $acc)
+    }
+    elseif ($x.n -eq 'colourframe' -and (Clean $fx.tag)) {
+      $w = (Clean $fx.tag); if ($w.Length -gt 14) { $w = $w.Substring(0, 14) }
+      $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,272)\fn{2}\i1\fs104\bord0\shad0\c&H00FFFFFF&\fad(120,120)}}{3}' -f $s, $e, $FONT.serif, $w.ToLower())
+    }
+    elseif ($x.n -eq 'card') {
+      $y = if ($capMid) { 1560 } else { 1170 }; $lines = @(FxWrap $fx.card 24 | Select-Object -First 3); $in = T ($x.s + 0.35); $out = T ($x.e - 0.35)
+      $box = '{\p1}m 34 0 l 886 0 b 905 0 920 15 920 34 l 920 286 b 920 305 905 320 886 320 l 34 320 b 15 320 0 305 0 286 l 0 34 b 0 15 15 0 34 0{\p0}'
+      $bt = '\an5\bord0\shad0\c&H00E9F2F7&'; $tt = ('\an5\fn{0}\fs64\b1\bord0\shad0\c&H00262626&' -f $FONT.clean); $txt = ($lines -join '\N')
+      $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\move(540,2120,540,{3})}}{4}' -f $s, $in, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\move(540,2120,540,{3})}}{4}' -f $s, $in, $tt, $y, $txt)
+      $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\pos(540,{3})}}{4}' -f $in, $out, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\pos(540,{3})}}{4}' -f $in, $out, $tt, $y, $txt)
+      $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\move(540,{3},540,2120)}}{4}' -f $out, $e, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\move(540,{3},540,2120)}}{4}' -f $out, $e, $tt, $y, $txt)
+    }
+    elseif ($x.n -eq 'lettermask') {
+      $ws = @((Clean $fx.line).ToUpper() -split '\s+' | Where-Object { $_ } | Select-Object -First 3); $longest = ($ws | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+      $fs = [Math]::Min(430, [Math]::Floor(1010 / ([Math]::Max(2, $longest) * 0.66))); $step = [Math]::Round($fs * 0.9); $y0 = 960 - ($ws.Count - 1) * $step / 2
+      for ($i = 0; $i -lt $ws.Count; $i++) { $mk += ('Dialogue: 0,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,{2})\fn{3}\b1\fs{4}\bord0\shad0\c&H00FFFFFF&}}{5}' -f $s, $e, [Math]::Round($y0 + $i * $step), $FONT.box, $fs, $ws[$i]) }
+    }
+  }
+  if ($F.endLen -gt 0) {
+    $lines = @(FxWrap $fx.ask 20 | Select-Object -First 4)
+    $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,820)\fn{2}\i1\fs92\bord0\shad0\c&H00FFFFFF&\fad(250,0)}}{3}' -f (T ($total + 0.15)), (T ($total + $F.endLen)), $FONT.serif, ($lines -join '\N'))
+  }
+  if ($ev.Count) { [IO.File]::AppendAllText($path, (($ev -join "`r`n") + "`r`n"), $utf8) }
+  if ($mk.Count) {
+    $h = @('[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1080', 'PlayResY: 1920', 'WrapStyle: 2', '', '[V4+ Styles]', 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      ('Style: Tit,' + $FONT.box + ',300,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1'), '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text')
+    [IO.File]::WriteAllText($maskPath, ((($h + $mk) -join "`r`n") + "`r`n"), $utf8)
+  }
+}
+
 function Render($spec, $dir, $bitK) {
   if (-not @($spec.keep).Count) { throw 'the job has no video parts' }
   SeekSpec $spec
@@ -266,6 +338,10 @@ function Render($spec, $dir, $bitK) {
   $total = $P.total
   MakeAss $spec (Join-Path $dir 'job.ass') $total $P
   $ci = [Globalization.CultureInfo]::InvariantCulture
+  # FX_1: the effects this video gets, and their words added to the caption file
+  $F = PlanFx $spec $total
+  if (@($F.list).Count -or $F.endLen -gt 0) { FxAss $spec $F (Join-Path $dir 'job.ass') $total (Join-Path $dir 'fxmask.ass') }
+  $fxN = { param($v) ([double]$v).ToString('0.###', $ci) }
   $g = New-Object System.Text.StringBuilder
   # whole frames picked by number, sound picked in frame-sized blocks, so picture and sound stay together
   $pick = (@($P.segs | ForEach-Object { "gte(n,$($_.A))*lt(n,$($_.B))" }) -join '+')
@@ -306,9 +382,11 @@ function Render($spec, $dir, $bitK) {
     [void]$g.Append("[vc]scale=${fw}:${fh},crop=1080:1920:${x0}:${y0}[vf];")
     $cur = 'vf'
   }
-  if (@($P.zoom).Count) {
-    $z = (@($P.zoom | ForEach-Object { 'between(t,' + ([double]$_[0]).ToString('0.###', $ci) + ',' + ([double]$_[1] - 0.001).ToString('0.###', $ci) + ')' }) -join '+')
-    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})))':h='2*trunc(960*(1+0.08*(${z})))':eval=frame,crop=1080:1920:(iw-1080)/2:(ih-1920)*0.3[vz];")
+  if (@($P.zoom).Count -or @($F.punch).Count) {
+    $z = if (@($P.zoom).Count) { (@($P.zoom | ForEach-Object { 'between(t,' + ([double]$_[0]).ToString('0.###', $ci) + ',' + ([double]$_[1] - 0.001).ToString('0.###', $ci) + ')' }) -join '+') } else { '0' }
+    # FX_1 punch: a quick, deeper push-in on top of the gentle one
+    $pz = if (@($F.punch).Count) { (@($F.punch | ForEach-Object { 'between(t,' + (& $fxN $_[0]) + ',' + (& $fxN ($_[1] - 0.001)) + ')' }) -join '+') } else { '0' }
+    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})+0.2*(${pz})))':h='2*trunc(960*(1+0.08*(${z})+0.2*(${pz})))':eval=frame,crop=1080:1920:(iw-1080)/2:(ih-1920)*0.3[vz];")
     $cur = 'vz'
   }
   $bi = 0; $bIn = @()
@@ -321,14 +399,48 @@ function Render($spec, $dir, $bitK) {
     [void]$g.Append("[${inN}:v]trim=0:${bl},fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setpts=PTS-STARTPTS+${bs}/TB[b$bi];[$cur][b$bi]overlay=enable='between(t,${bs},${be})':eof_action=pass[vb$bi];")
     $cur = "vb$bi"; $bi++
   }
-  [void]$g.Append("[$cur]ass=job.ass" + $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' }) + ",format=yuv420p[v];")
+  # FX_1: each effect is laid over its own stretch; outside that stretch the picture passes through untouched
+  $xIn = @(); $fonts = $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' })
+  $srcIn0 = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { 'src.bin' }
+  if (@($F.list | Where-Object { $_.n -eq 'wallfall' -or $_.n -eq 'strip' }).Count) {
+    # stills from the same video, made once: a wall of 24 and a strip of 10
+    $lo = [double]::MaxValue; $hi = 0.0; foreach ($k in @($spec.keep)) { $ka = [double]$k.trim; $kb = $ka + [double]$k.length; if ($ka -lt $lo) { $lo = $ka }; if ($kb -gt $hi) { $hi = $kb } }
+    $span = [Math]::Max(2.0, $hi - $lo); $pa = @('-y', '-v', 'error')
+    if ([double]$spec.seekAt -gt 0) { $pa += @('-ss', (& $fxN $spec.seekAt), '-t', (& $fxN $spec.seekLen)) }
+    $pa += @('-ss', (& $fxN $lo), '-t', (& $fxN $span), '-i', $srcIn0, '-filter_complex', ("[0:v]fps=" + (& $fxN (24.5 / $span)) + ",split=2[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,tile=4x6[w];[b]select='lt(n,10)',scale=192:340:force_original_aspect_ratio=increase,crop=192:340,pad=200:348:4:4:white,tile=10x1[s]"), '-map', '[w]', '-frames:v', '1', 'wall.png', '-map', '[s]', '-frames:v', '1', 'strip.png')
+    Push-Location $dir; try { & ffmpeg @pa 2>&1 | Out-Null } finally { Pop-Location }
+  }
+  $fi = 0
+  foreach ($x in @($F.list)) {
+    $s = & $fxN $x.s; $e = & $fxN $x.e; $en = "enable='between(t,$s,$e)'"; $o = "fx$fi"
+    if ($x.n -eq 'colourframe') {
+      [void]$g.Append("color=c=0x$($F.color):s=1080x1920:r=30[${o}bg];[$cur]split[${o}m][${o}s];[${o}s]scale=810:1440[${o}ss];[${o}bg][${o}ss]overlay=135:330:shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
+    }
+    elseif ($x.n -eq 'lettermask' -and (Test-Path (Join-Path $dir 'fxmask.ass'))) {
+      [void]$g.Append("color=c=black:s=1080x1920:r=30,ass=fxmask.ass${fonts},format=gray[${o}k];color=c=0x$($F.color):s=1080x1920:r=30[${o}bg];[$cur]split[${o}m][${o}s];[${o}s][${o}k]alphamerge[${o}a];[${o}bg][${o}a]overlay=shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
+    }
+    elseif ($x.n -eq 'wallfall' -and (Test-Path (Join-Path $dir 'wall.png')) -and (Get-Item (Join-Path $dir 'wall.png')).Length -gt 5000) {
+      $inN = $off + $bIn.Count + $xIn.Count; $xIn += 'wall.png'
+      [void]$g.Append("color=c=black:s=1080x1920:r=30[${o}bg];[${inN}:v]format=yuv420p[${o}w];[${o}bg][${o}w]overlay=x=0:y='min(0,-960+(t-$s)*300)',drawbox=c=black@0.3:t=fill[${o}wb];[$cur]split[${o}m][${o}s];[${o}s]scale=810:1440[${o}ss];[${o}wb][${o}ss]overlay=135:240:shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
+    }
+    elseif ($x.n -eq 'strip' -and (Test-Path (Join-Path $dir 'strip.png')) -and (Get-Item (Join-Path $dir 'strip.png')).Length -gt 5000) {
+      $inN = $off + $bIn.Count + $xIn.Count; $xIn += 'strip.png'; $sy = if ([string]$spec.look.capPlace -eq 'mid') { 1330 } else { 1010 }; $sp = & $fxN (3080 / ([double]$x.e - [double]$x.s))
+      [void]$g.Append("[$cur][${inN}:v]overlay=x='1080-(t-$s)*$sp':y=${sy}:${en}[$o];"); $cur = $o
+    }
+    $fi++
+  }
+  if ($F.endLen -gt 0) {
+    $tt = & $fxN $total; $el = & $fxN $F.endLen
+    [void]$g.Append("[$cur]tpad=stop_mode=clone:stop_duration=${el},boxblur=24:2:enable='gte(t,$tt)',hue=s=0.2:enable='gte(t,$tt)',drawbox=c=black@0.38:t=fill:enable='gte(t,$tt)'[fxend];[ac]apad=pad_dur=${el}[acp];"); $cur = 'fxend'
+  } else { [void]$g.Append('[ac]anull[acp];') }
+  [void]$g.Append("[$cur]ass=job.ass" + $fonts + ",format=yuv420p[v];")
   $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
-  $mIn = $off + $bIn.Count
+  $mIn = $off + $bIn.Count + $xIn.Count
   if ($hasMusic) {
     # G_1: the music sits fuller in the gaps and drops under the voice by itself
     $vol = ([Math]::Max(0.06, [Math]::Min(0.3, (Num $spec.music.volume 0.3) * 0.6))).ToString('0.###', $ci)
-    [void]$g.Append("[${mIn}:a]volume=${vol}[m];[ac]asplit=2[av][sc];[m][sc]sidechaincompress=threshold=0.05:ratio=3:attack=15:release=350[md];[av][md]amix=inputs=2:duration=first:normalize=0[a]")
-  } else { [void]$g.Append('[ac]anull[a]') }
+    [void]$g.Append("[${mIn}:a]volume=${vol}[m];[acp]asplit=2[av][sc];[m][sc]sidechaincompress=threshold=0.05:ratio=3:attack=15:release=350[md];[av][md]amix=inputs=2:duration=first:normalize=0[a]")
+  } else { [void]$g.Append('[acp]anull[a]') }
   [IO.File]::WriteAllText((Join-Path $dir 'filter.txt'), $g.ToString(), $utf8)
   $srcIn = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { 'src.bin' }
   $a = @('-y', '-v', 'error')
@@ -336,6 +448,7 @@ function Render($spec, $dir, $bitK) {
   $a += @('-i', $srcIn)
   if ($hasVoice) { $a += @('-i', 'voice.bin') }
   foreach ($bf in $bIn) { $a += @('-i', $bf) }
+  foreach ($xf in $xIn) { $a += @('-loop', '1', '-framerate', '30', '-i', $xf) }
   if ($hasMusic) { $a += @('-stream_loop', '-1', '-i', 'music.mp3') }
   $a += @((FcOpt), 'filter.txt', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'slow')
   if ($bitK) { $a += @('-b:v', "${bitK}k", '-maxrate', "${bitK}k", '-bufsize', "$($bitK * 2)k") } else { $a += @('-crf', '17', '-maxrate', '6500k', '-bufsize', '13000k') }
@@ -343,7 +456,7 @@ function Render($spec, $dir, $bitK) {
   Push-Location $dir
   try { $err = & ffmpeg @a 2>&1; if ($LASTEXITCODE -ne 0) { throw ('ffmpeg: ' + (($err | Out-String).Trim() -replace '\s+', ' ')) } }
   finally { Pop-Location }
-  return $total
+  return ($total + $F.endLen)
 }
 
 if ($ToolsOnly) { Tools; return }
