@@ -70,7 +70,7 @@ jobs:
             $spec.src = "$PWD/test-noisy.mp4"; $spec.Remove('open'); $spec.Remove('only'); $spec.clean = $mode
             $spec | ConvertTo-Json -Depth 8 | Set-Content ./spec.json -Encoding utf8
             ./render-worker.ps1 -SpecFile ./spec.json
-            $v = (ffmpeg -hide_banner -ss 0.9 -t 0.4 -i ./spec-test-out.mp4 -af volumedetect -vn -f null - 2>&1 | Select-String 'mean_volume').Line
+            $v = (ffmpeg -hide_banner -ss 1.2 -t 0.6 -i ./spec-test-out.mp4 -af volumedetect -vn -f null - 2>&1 | Select-String 'mean_volume').Line
             "sound clean-up '{0}': quiet gap {1}" -f $mode, ($v -replace '.*mean_volume:', '')
           }
           # the effects, on a longer made-up video: every named effect at once must render and add its end card
