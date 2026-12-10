@@ -281,9 +281,9 @@ function PlanFx($spec, $total) {
   $need = @{ bigword = 'word'; lettermask = 'line'; card = 'card'; endcard = 'ask' }
   $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6 }
   $body = @(); foreach ($n in $names) { if (-not $len.ContainsKey($n)) { continue }; if ($need.ContainsKey($n) -and -not (Clean $fx.($need[$n]))) { continue }; $body += $n }
-  if ($names -contains 'punch') { foreach ($f in 0.1, 0.86) { $s = [Math]::Round($total * $f, 2); if ($s -gt 1 -and $s + 1.4 -lt $total - 0.3) { $R.punch += , @($s, ($s + 1.4)) } } }
+  if ($names -contains 'punch') { $R.punch += , @(0.0, 2.4, 1.6); $s = [Math]::Round($total * 0.86, 2); if ($s -gt 6 -and $s + 1.4 -lt $total - 0.3) { $R.punch += , @($s, ($s + 1.4), 0.3) } }
   if ($names -contains 'endcard' -and (Clean $fx.ask)) { $R.endLen = 2.6 }
-  $a = 1.5; $b = $total - 1.2; $max = [int][Math]::Floor(($b - $a) / 4.5); if ($body.Count -gt $max) { $body = @($body | Select-Object -First ([Math]::Max(0, $max))) }
+  $a = $(if (@($R.punch).Count) { 2.6 } else { 1.5 }); $b = $total - 1.2; $max = [int][Math]::Floor(($b - $a) / 4.5); if ($body.Count -gt $max) { $body = @($body | Select-Object -First ([Math]::Max(0, $max))) }
   if ($body.Count) {
     $slot = ($b - $a) / $body.Count
     for ($i = 0; $i -lt $body.Count; $i++) { $n = $body[$i]; $l = [Math]::Min($len[$n], $slot * 0.8); $s = [Math]::Round($a + $i * $slot + ($slot - $l) * 0.35, 2); $R.list += [pscustomobject]@{ n = $n; s = $s; e = [Math]::Round($s + $l, 2) } }
@@ -314,14 +314,26 @@ function FxAss($spec, $F, $path, $total, $maskPath) {
       $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\move(540,{3},540,2120)}}{4}' -f $out, $e, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\move(540,{3},540,2120)}}{4}' -f $out, $e, $tt, $y, $txt)
     }
     elseif ($x.n -eq 'lettermask') {
-      $ws = @((Clean $fx.line).ToUpper() -split '\s+' | Where-Object { $_ } | Select-Object -First 3); $longest = ($ws | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
-      $fs = [Math]::Min(430, [Math]::Floor(1010 / ([Math]::Max(2, $longest) * 0.66))); $step = [Math]::Round($fs * 0.9); $y0 = 960 - ($ws.Count - 1) * $step / 2
+      $ws = @((Clean $fx.line).ToUpper() -split '\s+' | Where-Object { $_ } | Select-Object -First 4); $longest = ($ws | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+      $fs = [Math]::Min(430, [Math]::Floor(1010 / ([Math]::Max(2, $longest) * 0.66))); $fs = [Math]::Min($fs, [Math]::Floor(1500 / ([Math]::Max(1, $ws.Count) * 0.9))); $step = [Math]::Round($fs * 0.9); $y0 = 960 - ($ws.Count - 1) * $step / 2
       for ($i = 0; $i -lt $ws.Count; $i++) { $mk += ('Dialogue: 0,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,{2})\fn{3}\b1\fs{4}\bord0\shad0\c&H00FFFFFF&}}{5}' -f $s, $e, [Math]::Round($y0 + $i * $step), $FONT.box, $fs, $ws[$i]) }
     }
   }
   if ($F.endLen -gt 0) {
     $lines = @(FxWrap $fx.ask 20 | Select-Object -First 4)
     $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,820)\fn{2}\i1\fs92\bord0\shad0\c&H00FFFFFF&\fad(250,0)}}{3}' -f (T ($total + 0.15)), (T ($total + $F.endLen)), $FONT.serif, ($lines -join '\N'))
+  }
+  $hide = @(); foreach ($x in @($F.list)) { if ($x.n -eq 'lettermask' -or $x.n -eq 'bigword') { $hide += , @(([double]$x.s - 0.2), ([double]$x.e + 0.2)) } }
+  if ($F.endLen -gt 0) { $hide += , @(($total - 0.1), ($total + 99)) }
+  if ($hide.Count) {
+    $vis = @(); $at = 0.15; foreach ($h in @($hide | Sort-Object { $_[0] })) { if ($h[0] - $at -gt 0.7) { $vis += , @($at, $h[0]) }; if ($h[1] -gt $at) { $at = $h[1] } }
+    if (($total + 5) - $at -gt 0.7 -and $F.endLen -le 0) { $vis += , @($at, ($total + 5)) }
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($l in [IO.File]::ReadAllLines($path, $utf8)) {
+      $m = [regex]::Match($l, '^(Dialogue: [34],)[^,]+,[^,]+,(Head,.*)$')
+      if ($m.Success) { foreach ($v in $vis) { $out.Add($m.Groups[1].Value + (T $v[0]) + ',' + (T $v[1]) + ',' + $m.Groups[2].Value) } } else { $out.Add($l) }
+    }
+    [IO.File]::WriteAllText($path, (($out -join "`r`n") + "`r`n"), $utf8)
   }
   if ($ev.Count) { [IO.File]::AppendAllText($path, (($ev -join "`r`n") + "`r`n"), $utf8) }
   if ($mk.Count) {
@@ -385,8 +397,14 @@ function Render($spec, $dir, $bitK) {
   if (@($P.zoom).Count -or @($F.punch).Count) {
     $z = if (@($P.zoom).Count) { (@($P.zoom | ForEach-Object { 'between(t,' + ([double]$_[0]).ToString('0.###', $ci) + ',' + ([double]$_[1] - 0.001).ToString('0.###', $ci) + ')' }) -join '+') } else { '0' }
     # FX_1 punch: a quick, deeper push-in on top of the gentle one
-    $pz = if (@($F.punch).Count) { (@($F.punch | ForEach-Object { 'between(t,' + (& $fxN $_[0]) + ',' + (& $fxN ($_[1] - 0.001)) + ')' }) -join '+') } else { '0' }
-    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})+0.2*(${pz})))':h='2*trunc(960*(1+0.08*(${z})+0.2*(${pz})))':eval=frame,crop=1080:1920:(iw-1080)/2:(ih-1920)*0.3[vz];")
+    $pz = if (@($F.punch).Count) { (@($F.punch | ForEach-Object { 'between(t,' + (& $fxN $_[0]) + ',' + (& $fxN ($_[1] - 0.001)) + ')*min(1,(t-' + (& $fxN $_[0]) + ')/' + (& $fxN $_[2]) + ')' }) -join '+') } else { '0' }
+    # the push-in may be aimed at a subject: fx.focus = [across, down] as parts of the frame, fx.push = how deep
+    $pfx = '0.5'; $pfy = '0.3'; $pd = '0.26'
+    if ($null -ne $spec.fx) {
+      if ($null -ne $spec.fx.focus -and @($spec.fx.focus).Count -ge 2) { $pfx = & $fxN ([Math]::Max(0, [Math]::Min(1, (Num $spec.fx.focus[0] 0.5)))); $pfy = & $fxN ([Math]::Max(0, [Math]::Min(1, (Num $spec.fx.focus[1] 0.3)))) }
+      if ($null -ne $spec.fx.push) { $pd = & $fxN ([Math]::Max(0.15, [Math]::Min(0.6, (Num $spec.fx.push 0.26)))) }
+    }
+    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})+${pd}*(${pz})))':h='2*trunc(960*(1+0.08*(${z})+${pd}*(${pz})))':eval=frame,crop=1080:1920:x='(2*trunc(540*(1+0.08*(${z})+${pd}*(${pz})))-1080)*${pfx}':y='(2*trunc(960*(1+0.08*(${z})+${pd}*(${pz})))-1920)*${pfy}'[vz];")
     $cur = 'vz'
   }
   $bi = 0; $bIn = @()
@@ -417,7 +435,7 @@ function Render($spec, $dir, $bitK) {
       [void]$g.Append("color=c=0x$($F.color):s=1080x1920:r=30[${o}bg];[$cur]split[${o}m][${o}s];[${o}s]scale=810:1440[${o}ss];[${o}bg][${o}ss]overlay=135:330:shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
     }
     elseif ($x.n -eq 'lettermask' -and (Test-Path (Join-Path $dir 'fxmask.ass'))) {
-      [void]$g.Append("color=c=black:s=1080x1920:r=30,ass=fxmask.ass${fonts},format=gray[${o}k];color=c=0x$($F.color):s=1080x1920:r=30[${o}bg];[$cur]split[${o}m][${o}s];[${o}s][${o}k]alphamerge[${o}a];[${o}bg][${o}a]overlay=shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
+      [void]$g.Append("color=c=black:s=1080x1920:r=30,ass=fxmask.ass${fonts},format=gray,split=2[${o}k][${o}k2];[${o}k2]boxblur=9:2,lutyuv=y=val*0.62[${o}ks];color=c=black:s=1080x1920:r=30[${o}bl];[${o}bl][${o}ks]alphamerge[${o}sh];color=c=0x$($F.color):s=1080x1920:r=30[${o}b0];[${o}b0][${o}sh]overlay=9:13[${o}bg];[$cur]split[${o}m][${o}s];[${o}s]eq=brightness=-0.13:contrast=1.3:saturation=1.2[${o}sd];[${o}sd][${o}k]alphamerge[${o}a];[${o}bg][${o}a]overlay=shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
     }
     elseif ($x.n -eq 'wallfall' -and (Test-Path (Join-Path $dir 'wall.png')) -and (Get-Item (Join-Path $dir 'wall.png')).Length -gt 5000) {
       $inN = $off + $bIn.Count + $xIn.Count; $xIn += 'wall.png'
