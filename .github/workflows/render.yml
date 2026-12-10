@@ -28,6 +28,11 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
+      # the free person cut-out tool needs this Python; if this step fails the videos still render without it
+      - uses: actions/setup-python@v5
+        continue-on-error: true
+        with:
+          python-version: '3.12'
       - name: Edit the waiting videos
         if: ${{ !inputs.selftest }}
         shell: pwsh
