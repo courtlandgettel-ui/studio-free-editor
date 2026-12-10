@@ -281,10 +281,11 @@ function Render($spec, $dir, $bitK) {
   } else { [void]$g.Append('[vc0]null[vc];') }
   # G_1: voice.bin is a finished voice track (a Spanish edition) laid under the picture as it is;
   # clean = room hum and hiss taken down before the cut
+  # VOICE_1: clean = "strong" is the owner's own pick for a noisy phone video: deeper noise cut, then the gaps between words pulled down
   $off = if ($hasVoice) { 2 } else { 1 }
   if ($hasVoice) { [void]$g.Append("[1:a]asetpts=PTS-STARTPTS,aresample=48000[ac];") }
   else {
-    $cl = if ($spec.clean) { 'highpass=f=70,afftdn=nr=10:nf=-45:tn=1,' } else { '' }
+    $cl = if ([string]$spec.clean -eq 'strong') { 'highpass=f=90,afftdn=nr=20:nf=-35:tn=1,agate=threshold=0.012:ratio=2:attack=8:release=250:range=0.3,' } elseif ($spec.clean) { 'highpass=f=70,afftdn=nr=10:nf=-45:tn=1,' } else { '' }
     [void]$g.Append("[0:a]asetpts=PTS-STARTPTS,aresample=48000,${cl}asetnsamples=n=1600:p=0,aselect='${pick}',asetpts=N/48000/TB[ac0];")
     if ($mvParts.Count -ge 2) {
       $mn = $mvParts.Count; [void]$g.Append("[ac0]asplit=$mn" + ((0..($mn - 1) | ForEach-Object { "[as$_]" }) -join '') + ';')
