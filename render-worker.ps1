@@ -589,6 +589,90 @@ function Render($spec, $dir, $bitK) {
   return ($total + $F.endLen)
 }
 
+# REVEAL_1: a before-and-after reveal reel from two of the owner's own pictures (or short clips).
+# The studio sends reveal = { a, b, aStill, bStill, aKind, bKind, style, title, print, bg, ink, acc }.
+# Before holds, the after is revealed (wipe, slider with a white bar, or a flash), the after holds,
+# then both sit side by side. One line of small print can sit at the foot. No voice; music if sent.
+function RevGet($u, $still, $kind, $out) {
+  Remove-Item $out -ErrorAction SilentlyContinue
+  $tryList = @(); if ($kind -ne 'video' -and $still) { $tryList += [string]$still }; $tryList += [string]$u
+  foreach ($x in $tryList) {
+    if (-not $x) { continue }
+    try { if ($x -notmatch '^https?:') { if ($SpecFile -and (Test-Path -LiteralPath $x)) { Copy-Item -LiteralPath $x $out -Force } } else { & $curl -s -L --max-time 300 -o $out (DriveUrl $x) } } catch {}
+    if ((Test-Path $out) -and (Get-Item $out).Length -gt 3000) { return }
+    Remove-Item $out -ErrorAction SilentlyContinue
+  }
+  throw 'one of the two pictures would not download'
+}
+function RenderReveal($spec, $dir) {
+  $rv = $spec.reveal; $ci = [Globalization.CultureInfo]::InvariantCulture
+  $n = { param($v) ([double]$v).ToString('0.###', $ci) }
+  RevGet $rv.a $rv.aStill ([string]$rv.aKind) (Join-Path $dir 'rva.bin')
+  RevGet $rv.b $rv.bStill ([string]$rv.bKind) (Join-Path $dir 'rvb.bin')
+  $style = ([string]$rv.style).ToLower(); if (@('wipe', 'slider', 'flash') -notcontains $style) { $style = 'wipe' }
+  $hold = 2.4; $D = if ($style -eq 'slider') { 2.6 } elseif ($style -eq 'flash') { 0.7 } else { 0.9 }; $after = 3.4; $both = 2.6; $xf = 0.4
+  $M = $hold + $D + $after; $total = $M + $both - $xf
+  $bg = FxHex $rv.bg 'F4ECE4'; $ink = FxHex $rv.ink '2B211C'; $acc = FxHex $rv.acc 'C9A25E'
+  $look = $spec.look
+  $headFont = if ($null -ne $look -and $FONT.ContainsKey([string]$look.headFont)) { $FONT[[string]$look.headFont] } else { $FONT.cap }
+  # words: title at the top, BEFORE / AFTER tags, small print at the foot
+  $sb = New-Object System.Text.StringBuilder
+  foreach ($l in @('[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1080', 'PlayResY: 1920', 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '', '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      ('Style: Tit,' + $headFont + ',72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,8,2,8,60,60,150,1'),
+      ('Style: Tag,' + $FONT.box + ',58,' + (AssColor $ink) + ',' + (AssColor $ink) + ',&H10FFFFFF,&H10FFFFFF,0,0,0,0,100,100,3,0,3,16,0,2,60,60,330,1'),
+      ('Style: Two,' + $FONT.box + ',46,' + (AssColor $ink) + ',' + (AssColor $ink) + ',&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,3,0,1,0,0,5,0,0,0,1'),
+      ('Style: Top2,' + $headFont + ',70,' + (AssColor $ink) + ',' + (AssColor $ink) + ',&H00FFFFFF,&H00FFFFFF,1,0,0,0,100,100,0,0,1,0,0,8,60,60,300,1'),
+      ('Style: Prt,' + $FONT.clean + ',34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,4,0,2,60,60,120,1'),
+      ('Style: Prt2,' + $FONT.clean + ',34,' + (AssColor $ink) + ',' + (AssColor $ink) + ',&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,2,60,60,120,1'),
+      '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text')) { [void]$sb.AppendLine($l) }
+  $title = Clean $rv.title; if ($title.Length -gt 60) { $title = $title.Substring(0, 60) }
+  $tfs = if ($title) { [Math]::Max(40, [Math]::Min(72, [Math]::Floor(1700 / [Math]::Max(1, $title.Length)))) } else { 72 }
+  $mEnd = $M - $xf
+  if ($title) {
+    [void]$sb.AppendLine(('Dialogue: 3,{0},{1},Tit,,0,0,0,,{{\fad(250,200)\fs{2}}}{3}' -f (T 0.1), (T $mEnd), $tfs, $title))
+    [void]$sb.AppendLine(('Dialogue: 3,{0},{1},Top2,,0,0,0,,{{\fad(250,0)\fs{2}}}{3}' -f (T $M), (T ($total + 2)), $tfs, $title))
+  }
+  $la = Clean $rv.labelA; if (-not $la) { $la = 'BEFORE' }; $lb = Clean $rv.labelB; if (-not $lb) { $lb = 'AFTER' }
+  [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Tag,,0,0,0,,{{\fad(200,150)}}{2}' -f (T 0.2), (T ($hold + $D * 0.35)), $la))
+  [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Tag,,0,0,0,,{{\fad(200,150)}}{2}' -f (T ($hold + $D * 0.8)), (T $mEnd), $lb))
+  [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Two,,0,0,0,,{{\fad(250,0)\pos(275,1500)}}{2}' -f (T $M), (T ($total + 2)), $la))
+  [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Two,,0,0,0,,{{\fad(250,0)\pos(805,1500)}}{2}' -f (T $M), (T ($total + 2)), $lb))
+  $prt = Clean $rv.print; if ($prt.Length -gt 110) { $prt = $prt.Substring(0, 110) }
+  if ($prt) {
+    [void]$sb.AppendLine(('Dialogue: 4,{0},{1},Prt,,0,0,0,,{2}' -f (T 0), (T $mEnd), $prt))
+    [void]$sb.AppendLine(('Dialogue: 4,{0},{1},Prt2,,0,0,0,,{2}' -f (T $M), (T ($total + 2)), $prt))
+  }
+  [IO.File]::WriteAllText((Join-Path $dir 'reveal.ass'), $sb.ToString(), $utf8)
+  $fonts = $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' })
+  $fit = 'fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,format=yuv420p'
+  $tr = if ($style -eq 'flash') { 'fadewhite' } else { 'wipeleft' }
+  $g = New-Object System.Text.StringBuilder
+  [void]$g.Append("[0:v]${fit},split=2[a1][a2];[1:v]${fit},split=2[b1][b2];")
+  [void]$g.Append("[a1]trim=0:$(& $n ($hold + $D)),setpts=PTS-STARTPTS[A];[b1]trim=0:$(& $n ($D + $after)),setpts=PTS-STARTPTS[B];")
+  [void]$g.Append("[A][B]xfade=transition=${tr}:duration=$(& $n $D):offset=$(& $n $hold)[x0];")
+  if ($style -eq 'slider') {
+    [void]$g.Append("color=c=white:s=12x1920:r=30:d=$(& $n $M)[bar];[x0][bar]overlay=x='1080*(1-(t-$(& $n $hold))/$(& $n $D))-6':y=0:enable='between(t,$(& $n $hold),$(& $n ($hold + $D)))':shortest=1[x1];")
+  } else { [void]$g.Append('[x0]null[x1];') }
+  [void]$g.Append("color=c=0x${bg}:s=1080x1920:r=30:d=$(& $n $both)[bb];[a2]trim=0:$(& $n $both),setpts=PTS-STARTPTS,scale=500:888,pad=516:904:8:8:white[as];[b2]trim=0:$(& $n $both),setpts=PTS-STARTPTS,scale=500:888,pad=516:904:8:8:white[bs];")
+  [void]$g.Append("[bb][as]overlay=17:520:shortest=1[t1];[t1][bs]overlay=547:520:shortest=1,format=yuv420p,setsar=1[BB];")
+  [void]$g.Append("[x1][BB]xfade=transition=fade:duration=$(& $n $xf):offset=$(& $n ($M - $xf))[x2];[x2]ass=reveal.ass${fonts},format=yuv420p[v];")
+  $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
+  if ($hasMusic) { $vol = ([Math]::Max(0.1, [Math]::Min(0.5, (Num $spec.music.volume 0.3)))).ToString('0.###', $ci); [void]$g.Append("[2:a]volume=${vol},afade=t=in:d=0.4,afade=t=out:st=$(& $n ($total - 1.2)):d=1.2,atrim=0:$(& $n $total)[a]") }
+  else { [void]$g.Append("anullsrc=r=48000:cl=stereo,atrim=0:$(& $n $total)[a]") }
+  [IO.File]::WriteAllText((Join-Path $dir 'filter.txt'), $g.ToString(), $utf8)
+  $a = @('-y', '-v', 'error')
+  foreach ($pair in @(@('rva.bin', [string]$rv.aKind), @('rvb.bin', [string]$rv.bKind))) {
+    if ($pair[1] -eq 'video') { $a += @('-stream_loop', '-1', '-t', '14', '-i', $pair[0]) } else { $a += @('-loop', '1', '-framerate', '30', '-t', '14', '-i', $pair[0]) }
+  }
+  if ($hasMusic) { $a += @('-stream_loop', '-1', '-i', 'music.mp3') }
+  $a += @((FcOpt), 'filter.txt', '-map', '[v]', '-map', '[a]', '-t', (& $n $total), '-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-maxrate', '6500k', '-bufsize', '13000k', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', 'out.mp4')
+  Push-Location $dir
+  try { $err = & ffmpeg @a 2>&1; if ($LASTEXITCODE -ne 0) { throw ('ffmpeg: ' + (($err | Out-String).Trim() -replace '\s+', ' ')) } }
+  finally { Pop-Location }
+  return $total
+}
+
 if ($ToolsOnly) { Tools; return }
 if ($SpecFile) {
   # test on this machine only: render one job from a saved spec, contact no studio
@@ -596,6 +680,13 @@ if ($SpecFile) {
   $dir = Join-Path $work 'spec-test'
   if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
   New-Item -ItemType Directory -Force $dir | Out-Null
+  if ($spec.PSObject.Properties['reveal'] -and $spec.reveal) {
+    if ($spec.music -and $spec.music.src -and (Test-Path -LiteralPath ([string]$spec.music.src))) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') }
+    $total = RenderReveal $spec $dir
+    Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'spec-test-out.mp4') -Force
+    Say ("reveal test done: {0:0.0} s, file {1:0.0} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
+    return
+  }
   if (Test-Path -LiteralPath ([string]$spec.src)) { Copy-Item -LiteralPath ([string]$spec.src) (Join-Path $dir 'src.bin') } else { & $curl -s -L --max-time 900 -o (Join-Path $dir 'src.bin') (DriveUrl $spec.src) }
   if ($spec.music -and $spec.music.src) { if (Test-Path -LiteralPath ([string]$spec.music.src)) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') } else { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src) } }
   if ($spec.voice) { if (Test-Path -LiteralPath ([string]$spec.voice)) { Copy-Item -LiteralPath ([string]$spec.voice) (Join-Path $dir 'voice.bin') } else { & $curl -s -L --max-time 900 -o (Join-Path $dir 'voice.bin') (DriveUrl $spec.voice) } }
@@ -617,6 +708,11 @@ foreach ($st in $studios) {
     try {
       if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
       New-Item -ItemType Directory -Force $dir | Out-Null
+      $isRev = [bool]($spec.PSObject.Properties['reveal'] -and $spec.reveal)
+      if ($isRev) {
+        if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
+        $total = RenderReveal $spec $dir
+      } else {
       $srcFile = GetSrc $spec.src
       $spec | Add-Member -NotePropertyName srcPath -NotePropertyValue $srcFile -Force
       $probe = & ffprobe -v error -show_entries format=duration -of csv=p=0 $srcFile 2>&1
@@ -627,8 +723,9 @@ foreach ($st in $studios) {
       if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
       if ($spec.voice) { & $curl -s -L --max-time 900 -o (Join-Path $dir 'voice.bin') (DriveUrl $spec.voice); if ((Get-Item (Join-Path $dir 'voice.bin')).Length -lt 20000) { throw 'the Spanish voice would not download' } }
       $total = Render $spec $dir 0
+      }
       $out = Join-Path $dir 'out.mp4'
-      if ((Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
+      if (-not $isRev -and (Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
       $olen = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $out | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$olen)
       if ([Math]::Abs($olen - $total) -gt 1.5) { throw "the finished video is $olen s, wanted $total s" }
       $up = & $curl -s --max-time 1200 -X PUT -H 'Content-Type: video/mp4' -T $out $n.upload
