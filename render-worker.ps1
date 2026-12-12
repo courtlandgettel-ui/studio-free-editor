@@ -698,6 +698,75 @@ function RenderStill($spec, $dir) {
   return $total
 }
 
+# REPORT_1: the owner's monthly report as a short upright video of title cards.
+# The studio sends cards = { slides: [{ big, small }], bg, ink, acc, secs, brand }, plus voice (her own voice reading the
+# report, made with her ElevenLabs key) and music when it has them. With a voice the cards share its length;
+# without one each card holds secs (default 6). Nothing is posted.
+function RenderCards($spec, $dir) {
+  $cv = $spec.cards; $ci = [Globalization.CultureInfo]::InvariantCulture
+  $n = { param($v) ([double]$v).ToString('0.###', $ci) }
+  $sl = @($cv.slides | Where-Object { $_ -and ((Clean $_.big) -or (Clean $_.small)) } | Select-Object -First 8)
+  if ($sl.Count -lt 1) { throw 'the report has no cards' }
+  $hasVoice = Test-Path (Join-Path $dir 'voice.bin'); $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
+  $vlen = 0.0
+  if ($hasVoice) { [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 (Join-Path $dir 'voice.bin') | Select-Object -First 1)), [Globalization.NumberStyles]::Float, $ci, [ref]$vlen); if ($vlen -lt 3) { $hasVoice = $false } }
+  $per = if ($hasVoice) { ($vlen + 1.2) / $sl.Count } else { [Math]::Max(3, [Math]::Min(10, (Num $cv.secs 6))) }
+  $total = [Math]::Min(90, $per * $sl.Count); $per = $total / $sl.Count
+  $bg = FxHex $cv.bg '111111'; $ink = FxHex $cv.ink 'FFFFFF'; $acc = FxHex $cv.acc 'F2C14E'
+  $A = AssColor $acc; $I = AssColor $ink
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.AppendLine('[Script Info]'); [void]$sb.AppendLine('ScriptType: v4.00+'); [void]$sb.AppendLine('PlayResX: 1080'); [void]$sb.AppendLine('PlayResY: 1920'); [void]$sb.AppendLine('WrapStyle: 2'); [void]$sb.AppendLine('')
+  [void]$sb.AppendLine('[V4+ Styles]')
+  [void]$sb.AppendLine('Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding')
+  [void]$sb.AppendLine(('Style: Huge,Arial,250,{0},{0},&H00000000,&H64000000,-1,0,0,0,100,100,-4,0,1,0,6,5,60,60,0,1' -f $A))
+  [void]$sb.AppendLine(('Style: Big,Arial,88,{0},{0},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,0,4,5,90,90,0,1' -f $I))
+  [void]$sb.AppendLine(('Style: Small,Arial,52,{0},{0},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,120,120,0,1' -f $I))
+  [void]$sb.AppendLine(('Style: Foot,Arial,38,{0},{0},&H00000000,&H00000000,-1,0,0,0,100,100,6,0,1,0,0,5,0,0,0,1' -f $I))
+  [void]$sb.AppendLine(('Style: Shape,Arial,20,{0},{0},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1' -f $A))
+  [void]$sb.AppendLine(''); [void]$sb.AppendLine('[Events]'); [void]$sb.AppendLine('Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text')
+  $end = T ($total + 1)
+  # a soft glow of her accent colour behind the words, and a thin line under the top
+  [void]$sb.AppendLine(('Dialogue: 0,{0},{1},Shape,,0,0,0,,{{\an7\pos(0,0)\1a&HD4&\blur120\p1}}m 90 860 b 90 580 300 380 540 380 b 780 380 990 580 990 860 b 990 1140 780 1340 540 1340 b 300 1340 90 1140 90 860{{\p0}}' -f (T 0), $end))
+  [void]$sb.AppendLine(('Dialogue: 1,{0},{1},Shape,,0,0,0,,{{\an7\pos(0,0)\1a&H40&\p1}}m 470 300 l 610 300 l 610 308 l 470 308{{\p0}}' -f (T 0), $end))
+  $brand = Clean $cv.brand; if ($brand.Length -gt 40) { $brand = $brand.Substring(0, 40) }
+  if ($brand) { [void]$sb.AppendLine(('Dialogue: 1,{0},{1},Foot,,0,0,0,,{{\1a&H50&\pos(540,1800)}}{2}' -f (T 0), $end, $brand.ToUpper())) }
+  for ($i = 0; $i -lt $sl.Count; $i++) {
+    $s0 = $i * $per; $s1 = $s0 + $per
+    $bigRaw = Clean $sl[$i].big; $num = ''
+    if ($bigRaw -match '^([$]?[0-9][0-9,.]*[%+kK]?)\s+(.+)$' -and $Matches[1].Length -le 7) { $num = $Matches[1]; $bigRaw = $Matches[2] }
+    $big = (FxWrap $bigRaw 17) -join '\N'; $small = (FxWrap $sl[$i].small 30) -join '\N'
+    $yB = if ($num) { 1010 } else { 860 }; $yS = if ($num) { 1260 } else { 1150 }
+    if ($num) { [void]$sb.AppendLine(('Dialogue: 3,{0},{1},Huge,,0,0,0,,{{\fad(250,250)\move(540,800,540,760,0,450)}}{2}' -f (T $s0), (T $s1), $num)) }
+    if ($big) { [void]$sb.AppendLine(('Dialogue: 3,{0},{1},Big,,0,0,0,,{{\fad(300,250)\move(540,{3},540,{4},80,520)}}{2}' -f (T $s0), (T $s1), $big, ($yB + 40), $yB)) }
+    if ($small) { [void]$sb.AppendLine(('Dialogue: 3,{0},{1},Small,,0,0,0,,{{\fad(450,250)\move(540,{3},540,{4},200,650)}}{2}' -f (T ($s0 + 0.1)), (T $s1), $small, ($yS + 30), $yS)) }
+    # progress dots: this card's dot is wider and in her accent colour
+    $x0 = 540 - ($sl.Count - 1) * 22
+    for ($j = 0; $j -lt $sl.Count; $j++) {
+      $cx = $x0 + $j * 44
+      if ($j -eq $i) { $d = "m $($cx - 16) 1640 l $($cx + 16) 1640 l $($cx + 16) 1652 l $($cx - 16) 1652"; $al = '&H00&'; $col = $A } else { $d = "m $($cx - 6) 1640 l $($cx + 6) 1640 l $($cx + 6) 1652 l $($cx - 6) 1652"; $al = '&H70&'; $col = $I }
+      [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Shape,,0,0,0,,{{\an7\pos(0,0)\1c{2}\1a{3}\p1}}{4}{{\p0}}' -f (T $s0), (T $s1), $col, $al, $d))
+    }
+  }
+  [IO.File]::WriteAllText((Join-Path $dir 'cards.ass'), $sb.ToString(), $utf8)
+  $fonts = $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' })
+  $g = New-Object System.Text.StringBuilder
+  [void]$g.Append("color=c=0x${bg}:s=1080x1920:r=30:d=$(& $n ($total + 0.5)),vignette=angle=0.55,ass=cards.ass${fonts},format=yuv420p[v];")
+  $ins = @(); $k = 0
+  if ($hasVoice) { $ins += @('-i', 'voice.bin'); $vi = $k; $k++ }
+  if ($hasMusic) { $ins += @('-stream_loop', '-1', '-i', 'music.mp3'); $mi = $k; $k++ }
+  $fade = "afade=t=out:st=$(& $n ($total - 1.2)):d=1.2,atrim=0:$(& $n $total)"
+  if ($hasVoice -and $hasMusic) { [void]$g.Append("[${vi}:a]adelay=400|400,apad[vo];[${mi}:a]volume=0.10[mu];[vo][mu]amix=inputs=2:duration=first:normalize=0,${fade}[a]") }
+  elseif ($hasVoice) { [void]$g.Append("[${vi}:a]adelay=400|400,apad,${fade}[a]") }
+  elseif ($hasMusic) { [void]$g.Append("[${mi}:a]volume=0.3,afade=t=in:d=0.4,${fade}[a]") }
+  else { [void]$g.Append("anullsrc=r=48000:cl=stereo,atrim=0:$(& $n $total)[a]") }
+  [IO.File]::WriteAllText((Join-Path $dir 'filter.txt'), $g.ToString(), $utf8)
+  $a = @('-y', '-v', 'error') + $ins + @((FcOpt), 'filter.txt', '-map', '[v]', '-map', '[a]', '-t', (& $n $total), '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', 'out.mp4')
+  Push-Location $dir
+  try { $err = & ffmpeg @a 2>&1; if ($LASTEXITCODE -ne 0) { throw ('ffmpeg: ' + (($err | Out-String).Trim() -replace '\s+', ' ')) } }
+  finally { Pop-Location }
+  return $total
+}
+
 # SEE_1: a sheet of frames taken evenly across a whole video, so the studio's robots can see its pace, every title
 # and the ending. The studio sends sheet = { src, n, cols, w } and gets one JPEG back. Nothing is changed on any video.
 function RenderSheet($spec, $dir) {
@@ -795,6 +864,14 @@ if ($SpecFile) {
     Say ("frame sheet test done: {0:0.0} s video, {1:0} KB" -f $slen, ((Get-Item (Join-Path $root 'spec-test-sheet.jpg')).Length / 1KB))
     return
   }
+  if ($spec.PSObject.Properties['cards'] -and $spec.cards) {
+    if ($spec.music -and $spec.music.src -and (Test-Path -LiteralPath ([string]$spec.music.src))) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') }
+    if ($spec.voice -and (Test-Path -LiteralPath ([string]$spec.voice))) { Copy-Item -LiteralPath ([string]$spec.voice) (Join-Path $dir 'voice.bin') }
+    $total = RenderCards $spec $dir
+    Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'spec-test-out.mp4') -Force
+    Say ("report cards test done: {0:0.0} s, file {1:0.00} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
+    return
+  }
   if ($spec.PSObject.Properties['still'] -and $spec.still) {
     if ($spec.music -and $spec.music.src -and (Test-Path -LiteralPath ([string]$spec.music.src))) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') }
     $total = RenderStill $spec $dir
@@ -815,7 +892,7 @@ if ($SpecFile) {
 $jobsDone = 0
 foreach ($st in $studios) {
   while ($jobsDone -lt $MaxJobs) {
-    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
+    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet', 'cards') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
     if (-not $n.ok) { Say "$($st.name): refused ($($n.why))"; break }
     if (-not $n.job) { if (-not $Quiet) { Say "$($st.name): nothing waiting" }; break }
     $spec = $n.spec; $dir = Join-Path $work $n.job
@@ -826,6 +903,8 @@ foreach ($st in $studios) {
       $isRev = [bool]($spec.PSObject.Properties['reveal'] -and $spec.reveal)
       $isStill = [bool]($spec.PSObject.Properties['still'] -and $spec.still)
       $isSheet = [bool]($spec.PSObject.Properties['sheet'] -and $spec.sheet)
+      $isCards = [bool]($spec.PSObject.Properties['cards'] -and $spec.cards)
+      if ($isCards) { $isStill = $true }
       if ($isSheet) {
         $slen = RenderSheet $spec $dir; $sheet = Join-Path $dir 'sheet.jpg'
         $up = & $curl -s --max-time 300 -X PUT -H 'Content-Type: image/jpeg' -T $sheet $n.upload
@@ -838,6 +917,10 @@ foreach ($st in $studios) {
       if ($isRev) {
         if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
         $total = RenderReveal $spec $dir
+      } elseif ($isCards) {
+        if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
+        if ($spec.voice) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'voice.bin') (DriveUrl $spec.voice); if ((Get-Item (Join-Path $dir 'voice.bin')).Length -lt 5000) { Remove-Item (Join-Path $dir 'voice.bin') } }
+        $total = RenderCards $spec $dir
       } elseif ($isStill) {
         if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
         $total = RenderStill $spec $dir
