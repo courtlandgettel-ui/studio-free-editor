@@ -673,6 +673,31 @@ function RenderReveal($spec, $dir) {
   return $total
 }
 
+# STILL_1: a picture post turned into a short upright video for TikTok and YouTube.
+# The studio sends still = { src, seconds, bg }. The whole card sits inside the frame on the studio's bar colour
+# and is zoomed in slowly. Music if sent, silence if not. No words are added: the card already carries them.
+function RenderStill($spec, $dir) {
+  $sv = $spec.still; $ci = [Globalization.CultureInfo]::InvariantCulture
+  $n = { param($v) ([double]$v).ToString('0.###', $ci) }
+  try { RevGet $sv.src $null 'image' (Join-Path $dir 'still.bin') } catch { throw 'the picture would not download' }
+  $total = [Math]::Max(5, [Math]::Min(20, (Num $sv.seconds 8)))
+  $bg = FxHex $sv.bg '000000'
+  $frames = [int][Math]::Round($total * 30)
+  $g = New-Object System.Text.StringBuilder
+  [void]$g.Append("[0:v]scale=2160:3840:force_original_aspect_ratio=decrease,pad=2160:3840:(ow-iw)/2:(oh-ih)/2:color=0x${bg},setsar=1,zoompan=z='1+0.08*on/${frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30,format=yuv420p[v];")
+  $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
+  if ($hasMusic) { $vol = ([Math]::Max(0.1, [Math]::Min(0.5, (Num $spec.music.volume 0.3)))).ToString('0.###', $ci); [void]$g.Append("[1:a]volume=${vol},afade=t=in:d=0.4,afade=t=out:st=$(& $n ($total - 1.2)):d=1.2,atrim=0:$(& $n $total)[a]") }
+  else { [void]$g.Append("anullsrc=r=48000:cl=stereo,atrim=0:$(& $n $total)[a]") }
+  [IO.File]::WriteAllText((Join-Path $dir 'filter.txt'), $g.ToString(), $utf8)
+  $a = @('-y', '-v', 'error', '-loop', '1', '-framerate', '30', '-t', (& $n ($total + 1)), '-i', 'still.bin')
+  if ($hasMusic) { $a += @('-stream_loop', '-1', '-i', 'music.mp3') }
+  $a += @((FcOpt), 'filter.txt', '-map', '[v]', '-map', '[a]', '-t', (& $n $total), '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-maxrate', '6500k', '-bufsize', '13000k', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', 'out.mp4')
+  Push-Location $dir
+  try { $err = & ffmpeg @a 2>&1; if ($LASTEXITCODE -ne 0) { throw ('ffmpeg: ' + (($err | Out-String).Trim() -replace '\s+', ' ')) } }
+  finally { Pop-Location }
+  return $total
+}
+
 if ($ToolsOnly) { Tools; return }
 if ($SpecFile) {
   # test on this machine only: render one job from a saved spec, contact no studio
@@ -685,6 +710,13 @@ if ($SpecFile) {
     $total = RenderReveal $spec $dir
     Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'spec-test-out.mp4') -Force
     Say ("reveal test done: {0:0.0} s, file {1:0.0} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
+    return
+  }
+  if ($spec.PSObject.Properties['still'] -and $spec.still) {
+    if ($spec.music -and $spec.music.src -and (Test-Path -LiteralPath ([string]$spec.music.src))) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') }
+    $total = RenderStill $spec $dir
+    Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'spec-test-out.mp4') -Force
+    Say ("picture video test done: {0:0.0} s, file {1:0.00} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
     return
   }
   if (Test-Path -LiteralPath ([string]$spec.src)) { Copy-Item -LiteralPath ([string]$spec.src) (Join-Path $dir 'src.bin') } else { & $curl -s -L --max-time 900 -o (Join-Path $dir 'src.bin') (DriveUrl $spec.src) }
@@ -709,9 +741,13 @@ foreach ($st in $studios) {
       if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
       New-Item -ItemType Directory -Force $dir | Out-Null
       $isRev = [bool]($spec.PSObject.Properties['reveal'] -and $spec.reveal)
+      $isStill = [bool]($spec.PSObject.Properties['still'] -and $spec.still)
       if ($isRev) {
         if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
         $total = RenderReveal $spec $dir
+      } elseif ($isStill) {
+        if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
+        $total = RenderStill $spec $dir
       } else {
       $srcFile = GetSrc $spec.src
       $spec | Add-Member -NotePropertyName srcPath -NotePropertyValue $srcFile -Force
@@ -725,7 +761,7 @@ foreach ($st in $studios) {
       $total = Render $spec $dir 0
       }
       $out = Join-Path $dir 'out.mp4'
-      if (-not $isRev -and (Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
+      if (-not $isRev -and -not $isStill -and (Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
       $olen = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $out | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$olen)
       if ([Math]::Abs($olen - $total) -gt 1.5) { throw "the finished video is $olen s, wanted $total s" }
       $up = & $curl -s --max-time 1200 -X PUT -H 'Content-Type: video/mp4' -T $out $n.upload
