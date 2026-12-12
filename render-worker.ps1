@@ -3,7 +3,7 @@
 # into that studio's Drive video folder through the upload link the studio hands over, and
 # reports back. Costs nothing to run. Studios and their worker keys are in studios.json
 # beside this file. Run:  powershell -ExecutionPolicy Bypass -File render-worker.ps1
-param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet, [switch]$ToolsOnly)
+param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet, [switch]$ToolsOnly, [string]$FoundTest = "", [string]$FoundShare = "", [switch]$FoundLoop)
 $ErrorActionPreference = 'Stop'
 # G_1: the studios answer in UTF-8; without this, accented letters (Spanish captions) arrive broken
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -698,6 +698,60 @@ function RenderStill($spec, $dir) {
   return $total
 }
 
+# FIND_2: two finishing touches the owner took on the Get found sheet. They are laid over the finished video.
+#   share = one line shown over the last seconds ("Send this to someone who needs it").
+#   loop  = the last half second melts into the opening picture and the sound eases out, so when the
+#           video starts again there is no hard cut. The opening words are never touched.
+function FoundPass($spec, $dir, $total) {
+  $f = if ($spec.PSObject.Properties['found']) { $spec.found } else { $null }
+  if (-not $f) { return $total }
+  $share = if ($f.PSObject.Properties['share']) { Clean $f.share } else { '' }
+  if ($share.Length -gt 80) { $share = $share.Substring(0, 80) }
+  $loop = [bool]($f.PSObject.Properties['loop'] -and $f.loop -and ($total -ge 6))
+  if (-not $share -and -not $loop) { return $total }
+  $ci = [Globalization.CultureInfo]::InvariantCulture; $n = { param($v) ([double]$v).ToString('0.###', $ci) }
+  $x = 0.5; $fonts = $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' })
+  $g = New-Object System.Text.StringBuilder; $cur = '0:v'
+  if ($share) {
+    $e = if ($loop) { $total - $x } else { $total }; $s = [Math]::Max(0, $e - 2.8)
+    $lines = @(FxWrap $share 26 | Select-Object -First 2)
+    $ass = @('[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1080', 'PlayResY: 1920', 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '', '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      ('Style: Sh,' + $FONT.box + ',56,&H00FFFFFF,&H00FFFFFF,&H3C000000,&H3C000000,0,0,0,0,100,100,0,0,3,16,0,8,80,80,250,1'), '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      ('Dialogue: 9,{0},{1},Sh,,0,0,0,,{{\fad(250,200)}}{2}' -f (T $s), (T $e), ($lines -join '\N')))
+    [IO.File]::WriteAllText((Join-Path $dir 'found.ass'), ($ass -join "`n"), $utf8)
+    [void]$g.Append("[$cur]ass=found.ass${fonts}[sv];"); $cur = 'sv'
+  }
+  if ($loop) {
+    [void]$g.Append("[0:v]trim=end_frame=1,loop=loop=-1:size=1:start=0,trim=duration=$(& $n $x),setpts=PTS-STARTPTS,format=yuva420p,fade=t=in:st=0:d=$(& $n $x):alpha=1,setpts=PTS+$(& $n ($total - $x))/TB[ff];[$cur][ff]overlay=eof_action=pass[lv];"); $cur = 'lv'
+    [void]$g.Append("[0:a]afade=t=out:st=$(& $n ($total - 0.3)):d=0.3[a];")
+  } else { [void]$g.Append('[0:a]anull[a];') }
+  [void]$g.Append("[$cur]format=yuv420p[v]")
+  [IO.File]::WriteAllText((Join-Path $dir 'found.txt'), $g.ToString(), $utf8)
+  $a = @('-y', '-v', 'error', '-i', 'out.mp4', (FcOpt), 'found.txt', '-map', '[v]', '-map', '[a]', '-t', (& $n $total), '-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-maxrate', '6500k', '-bufsize', '13000k', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', 'found.mp4')
+  Push-Location $dir
+  try { $err = (& ffmpeg @a 2>&1 | Out-String) }
+  finally { Pop-Location }
+  $made = Join-Path $dir 'found.mp4'
+  if (-not (Test-Path $made) -or (Get-Item $made).Length -lt 50000) { Say ('  the share line / loop ending was skipped: ' + (([string]$err) -replace '\s+', ' ')); return $total }
+  if ((Get-Item $made).Length -gt 44MB) { Say '  the share line / loop ending was skipped: the file would be too big to post'; Remove-Item $made -Force; return $total }
+  Move-Item $made (Join-Path $dir 'out.mp4') -Force
+  Say ('  get found: ' + $(if ($share) { 'share line' } else { '' }) + $(if ($share -and $loop) { ' + ' } else { '' }) + $(if ($loop) { 'loop ending' } else { '' }))
+  return $total
+}
+if ($FoundTest) {
+  # test on this machine only: lay the share line and loop ending over one finished video, contact no studio
+  $dir = Join-Path $work 'found-test'
+  if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  Copy-Item -LiteralPath $FoundTest (Join-Path $dir 'out.mp4')
+  $len = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 (Join-Path $dir 'out.mp4') | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$len)
+  $sp = [pscustomobject]@{ found = [pscustomobject]@{ share = $FoundShare; loop = [bool]$FoundLoop } }
+  [void](FoundPass $sp $dir $len)
+  Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'found-test-out.mp4') -Force
+  Say ("found test done: {0:0.0} s in, file {1:0.0} MB" -f $len, ((Get-Item (Join-Path $root 'found-test-out.mp4')).Length / 1MB))
+  return
+}
 if ($ToolsOnly) { Tools; return }
 if ($SpecFile) {
   # test on this machine only: render one job from a saved spec, contact no studio
@@ -762,6 +816,7 @@ foreach ($st in $studios) {
       }
       $out = Join-Path $dir 'out.mp4'
       if (-not $isRev -and -not $isStill -and (Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
+      if (-not $isRev -and -not $isStill) { $total = FoundPass $spec $dir $total }
       $olen = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $out | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$olen)
       if ([Math]::Abs($olen - $total) -gt 1.5) { throw "the finished video is $olen s, wanted $total s" }
       $up = & $curl -s --max-time 1200 -X PUT -H 'Content-Type: video/mp4' -T $out $n.upload
