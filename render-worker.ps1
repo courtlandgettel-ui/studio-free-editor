@@ -698,6 +698,29 @@ function RenderStill($spec, $dir) {
   return $total
 }
 
+# SEE_1: a sheet of frames taken evenly across a whole video, so the studio's robots can see its pace, every title
+# and the ending. The studio sends sheet = { src, n, cols, w } and gets one JPEG back. Nothing is changed on any video.
+function RenderSheet($spec, $dir) {
+  $sv = $spec.sheet; $ci = [Globalization.CultureInfo]::InvariantCulture
+  $srcFile = if (Test-Path -LiteralPath ([string]$sv.src)) { [string]$sv.src } else { GetSrc $sv.src }
+  $len = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $srcFile | Select-Object -First 1)), [Globalization.NumberStyles]::Float, $ci, [ref]$len)
+  if ($len -le 0.5) { throw 'the video would not open' }
+  $n = [int](Num $sv.n 12); if ($n -lt 4) { $n = 4 }; if ($n -gt 16) { $n = 16 }
+  $cols = [int](Num $sv.cols 4); if ($cols -lt 2) { $cols = 4 }; $w = [int](Num $sv.w 270); if ($w -lt 120 -or $w -gt 480) { $w = 270 }
+  $rows = [int][Math]::Ceiling($n / $cols)
+  for ($i = 0; $i -lt $n; $i++) {
+    $t = 0.1 + ($len - 0.4) * $i / ($n - 1); if ($t -lt 0) { $t = 0 }
+    $f = Join-Path $dir ('f{0:00}.jpg' -f $i)
+    $err = & ffmpeg -y -v error -ss $t.ToString('0.000', $ci) -i $srcFile -frames:v 1 -vf "scale=${w}:-2" -q:v 3 $f 2>&1
+    if (-not (Test-Path $f)) { $err = & ffmpeg -y -v error -sseof -0.6 -i $srcFile -frames:v 1 -vf "scale=${w}:-2" -q:v 3 $f 2>&1 }
+    if (-not (Test-Path $f)) { throw ("frame $i would not come out: " + (($err | Out-String).Trim() -replace '\s+', ' ')) }
+  }
+  $out = Join-Path $dir 'sheet.jpg'
+  $err = & ffmpeg -y -v error -start_number 0 -i (Join-Path $dir 'f%02d.jpg') -vf "tile=${cols}x${rows}:padding=6:margin=6:color=white" -frames:v 1 -q:v 3 $out 2>&1
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $out)) { throw ('the frame sheet would not come out: ' + (($err | Out-String).Trim() -replace '\s+', ' ')) }
+  return $len
+}
+
 # FIND_2: two finishing touches the owner took on the Get found sheet. They are laid over the finished video.
 #   share = one line shown over the last seconds ("Send this to someone who needs it").
 #   loop  = the last half second melts into the opening picture and the sound eases out, so when the
@@ -766,6 +789,12 @@ if ($SpecFile) {
     Say ("reveal test done: {0:0.0} s, file {1:0.0} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
     return
   }
+  if ($spec.PSObject.Properties['sheet'] -and $spec.sheet) {
+    $slen = RenderSheet $spec $dir
+    Copy-Item (Join-Path $dir 'sheet.jpg') (Join-Path $root 'spec-test-sheet.jpg') -Force
+    Say ("frame sheet test done: {0:0.0} s video, {1:0} KB" -f $slen, ((Get-Item (Join-Path $root 'spec-test-sheet.jpg')).Length / 1KB))
+    return
+  }
   if ($spec.PSObject.Properties['still'] -and $spec.still) {
     if ($spec.music -and $spec.music.src -and (Test-Path -LiteralPath ([string]$spec.music.src))) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') }
     $total = RenderStill $spec $dir
@@ -786,7 +815,7 @@ if ($SpecFile) {
 $jobsDone = 0
 foreach ($st in $studios) {
   while ($jobsDone -lt $MaxJobs) {
-    try { $n = Api $st @{ k = $st.key; do = 'next' } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
+    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
     if (-not $n.ok) { Say "$($st.name): refused ($($n.why))"; break }
     if (-not $n.job) { if (-not $Quiet) { Say "$($st.name): nothing waiting" }; break }
     $spec = $n.spec; $dir = Join-Path $work $n.job
@@ -796,6 +825,16 @@ foreach ($st in $studios) {
       New-Item -ItemType Directory -Force $dir | Out-Null
       $isRev = [bool]($spec.PSObject.Properties['reveal'] -and $spec.reveal)
       $isStill = [bool]($spec.PSObject.Properties['still'] -and $spec.still)
+      $isSheet = [bool]($spec.PSObject.Properties['sheet'] -and $spec.sheet)
+      if ($isSheet) {
+        $slen = RenderSheet $spec $dir; $sheet = Join-Path $dir 'sheet.jpg'
+        $up = & $curl -s --max-time 300 -X PUT -H 'Content-Type: image/jpeg' -T $sheet $n.upload
+        $fileId = (($up -join '') | ConvertFrom-Json).id
+        if (-not $fileId) { throw ('the upload did not finish: ' + (($up -join '') -replace '\s+', ' ')) }
+        $d = Api $st @{ k = $st.key; do = 'done'; job = $n.job; file = $fileId; secs = $slen }
+        Say ("  frame sheet done: {0:0.0} s video, {1:0} KB, file {2}, kept: {3}" -f $slen, ((Get-Item $sheet).Length / 1KB), $fileId, $d.ok)
+        Remove-Item $dir -Recurse -Force; $jobsDone++; continue
+      }
       if ($isRev) {
         if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
         $total = RenderReveal $spec $dir
