@@ -309,7 +309,7 @@ function PlanFx($spec, $total) {
   $names = @(); foreach ($n in @($fx.names)) { $n = ([string]$n).ToLower().Trim(); if ($n -and $names -notcontains $n) { $names += $n } }
   if (-not $names.Count -or $total -lt 8) { return $R }
   $need = @{ bigword = 'word'; lettermask = 'line'; card = 'card'; endcard = 'ask' }
-  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6; snap = 1.6; colourcycle = 3.2; reelscroll = 3.6; doodle = 3.4 }
+  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6; snap = 3.6; colourcycle = 4.0; reelscroll = 3.6; doodle = 3.6 }
   $body = @(); foreach ($n in $names) { if (-not $len.ContainsKey($n)) { continue }; if ($need.ContainsKey($n) -and -not (Clean $fx.($need[$n]))) { continue }; $body += $n }
   if ($names -contains 'punch') { $R.punch += , @(0.0, 2.4, 1.6); $s = [Math]::Round($total * 0.86, 2); if ($s -gt 6 -and $s + 1.4 -lt $total - 0.3) { $R.punch += , @($s, ($s + 1.4), 0.3) } }
   if ($names -contains 'endcard' -and (Clean $fx.ask)) { $R.endLen = 2.6 }
@@ -545,7 +545,7 @@ function Render($spec, $dir, $bitK) {
   # REEL4_1: the cycle colours come from the studio's look (fx.cycle), else its own two colours plus a blue and a purple
   $cyc = @(); if ($null -ne $spec.fx -and $null -ne $spec.fx.cycle) { foreach ($c in @($spec.fx.cycle)) { $h = FxHex $c ''; if ($h) { $cyc += $h } } }
   if ($cyc.Count -lt 2) { $cyc = @($F.accent, '7FA7D9', '9B7BC4', $F.color) }
-  $cycBg = { param($o, $s) $q = "color=c=0x$($cyc[0]):s=1080x1920:r=30"; $n = $cyc.Count; $per = & $fxN (0.5 * $n); for ($c2 = 1; $c2 -lt $n; $c2++) { $q += ",drawbox=c=0x$($cyc[$c2]):t=fill:enable='between(mod(t-$s,$per),$(& $fxN (0.5 * $c2)),$(& $fxN (0.5 * ($c2 + 1))))'" }; return $q + "[${o}bg];" }
+  $cycBg = { param($o, $s) $q = "color=c=0x$($cyc[0]):s=1080x1920:r=30"; $n = $cyc.Count; $per = & $fxN (0.9 * $n); for ($c2 = 1; $c2 -lt $n; $c2++) { $q += ",drawbox=c=0x$($cyc[$c2]):t=fill:enable='between(mod(t-$s,$per),$(& $fxN (0.9 * $c2)),$(& $fxN (0.9 * ($c2 + 1))))'" }; return $q + "[${o}bg];" }
   $scrollBg = { param($o, $s, $inN) "color=c=black:s=1080x1920:r=30[${o}b0];[${inN}:v]format=yuv420p,split[${o}w1][${o}w2];[${o}w1][${o}w2]vstack[${o}ww];[${o}b0][${o}ww]overlay=x=0:y='-mod((t-$s)*420,2880)',drawbox=c=black@0.22:t=fill[${o}bg];" }
   foreach ($x in @($F.list)) {
     $s = & $fxN $x.s; $e = & $fxN $x.e; $en = "enable='between(t,$s,$e)'"; $o = "fx$fi"

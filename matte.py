@@ -55,8 +55,11 @@ def main():
         rows = np.nonzero((m > 0.5).mean(axis=1) > 0.08)[0]
         if len(rows):
             tops.append(rows[0] / h)
-        hard = np.clip((m - 0.3) / 0.4, 0.0, 1.0)
-        hard = cv2.GaussianBlur(hard, (0, 0), 1.2)
+        # a tight edge: start the person a little further in and pull the edge in by one pixel, so no
+        # light from the wall behind is carried onto the new background as a pale fringe round the hair
+        hard = np.clip((m - 0.45) / 0.3, 0.0, 1.0)
+        hard = cv2.erode(hard, np.ones((3, 3), np.uint8), iterations=1)
+        hard = cv2.GaussianBlur(hard, (0, 0), 0.9)
         enc.stdin.write((hard * 255).astype(np.uint8).tobytes())
     enc.stdin.close()
     enc.wait()
