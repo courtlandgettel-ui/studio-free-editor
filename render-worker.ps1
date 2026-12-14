@@ -295,6 +295,11 @@ function GetSrc($src) {
 #   strip       a strip of stills from the same video crosses at chest level
 #   card        a note card slides up, holds a line of text, slides away
 #   endcard     the last frame freezes, blurs and greys under a closing question
+# REEL4_1 (2026-12-14), four more looks from an owner's reference reel:
+#   snap        a flash, the picture snaps to black and white, then a flash back to colour
+#   colourcycle the background behind the person cycles through the studio's colours (fx.cycle)
+#   reelscroll  the owner's old reels scroll up past, behind the person
+#   doodle      hand-drawn doodles (hearts, stars, sparkles, a squiggle, an arrow) pop in around the person
 function FxHex($h, $d) { $x = ([string]$h).TrimStart('#'); if ($x -notmatch '^[0-9A-Fa-f]{6}$') { $x = $d }; return $x.ToUpper() }
 function FxWrap($t, $n) { $out = @(); $line = ''; foreach ($w in ((Clean $t) -split '\s+')) { if (-not $w) { continue }; if ($line -and ($line.Length + 1 + $w.Length) -gt $n) { $out += $line; $line = $w } else { $line = if ($line) { "$line $w" } else { $w } } }; if ($line) { $out += $line }; return $out }
 function PlanFx($spec, $total) {
@@ -304,7 +309,7 @@ function PlanFx($spec, $total) {
   $names = @(); foreach ($n in @($fx.names)) { $n = ([string]$n).ToLower().Trim(); if ($n -and $names -notcontains $n) { $names += $n } }
   if (-not $names.Count -or $total -lt 8) { return $R }
   $need = @{ bigword = 'word'; lettermask = 'line'; card = 'card'; endcard = 'ask' }
-  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6 }
+  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6; snap = 1.6; colourcycle = 3.2; reelscroll = 3.6; doodle = 3.4 }
   $body = @(); foreach ($n in $names) { if (-not $len.ContainsKey($n)) { continue }; if ($need.ContainsKey($n) -and -not (Clean $fx.($need[$n]))) { continue }; $body += $n }
   if ($names -contains 'punch') { $R.punch += , @(0.0, 2.4, 1.6); $s = [Math]::Round($total * 0.86, 2); if ($s -gt 6 -and $s + 1.4 -lt $total - 0.3) { $R.punch += , @($s, ($s + 1.4), 0.3) } }
   if ($names -contains 'endcard' -and (Clean $fx.ask)) { $R.endLen = 2.6 }
@@ -345,6 +350,24 @@ function FxAss($spec, $F, $path, $total, $maskPath, $backPath) {
       $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\move(540,2120,540,{3})}}{4}' -f $s, $in, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\move(540,2120,540,{3})}}{4}' -f $s, $in, $tt, $y, $txt)
       $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\pos(540,{3})}}{4}' -f $in, $out, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\pos(540,{3})}}{4}' -f $in, $out, $tt, $y, $txt)
       $ev += ('Dialogue: 4,{0},{1},Tit,,0,0,0,,{{{2}\move(540,{3},540,2120)}}{4}' -f $out, $e, $bt, $y, $box); $ev += ('Dialogue: 5,{0},{1},Tit,,0,0,0,,{{{2}\move(540,{3},540,2120)}}{4}' -f $out, $e, $tt, $y, $txt)
+    }
+    elseif ($x.n -eq 'doodle') {
+      # REEL4_1: doodles pop in one after another around the head, in the accent colour with a white edge
+      $hy = [double]$F.top * 1920; if ($hy -lt 300) { $hy = 300 }
+      # the doodle colour: fx.doodle, else the first cycle colour, else the accent
+      $dh = FxHex $fx.doodle ''; if (-not $dh -and $null -ne $fx.cycle -and @($fx.cycle).Count) { $dh = FxHex @($fx.cycle)[0] '' }; if (-not $dh) { $dh = $F.accent }; $dcol = AssColor $dh
+      $shapes = @(
+        @{ p = 'm 60 105 b 20 75 0 50 0 30 b 0 10 20 0 35 0 b 48 0 56 8 60 18 b 64 8 72 0 85 0 b 100 0 120 10 120 30 b 120 50 100 75 60 105'; x = 215; y = ($hy - 60); r = -12; o = $false },
+        @{ p = 'm 60 0 l 74 42 l 120 42 l 83 68 l 97 112 l 60 86 l 23 112 l 37 68 l 0 42 l 46 42 l 60 0'; x = 860; y = ($hy - 120); r = 10; o = $false },
+        @{ p = 'm 50 0 b 54 38 62 46 100 50 b 62 54 54 62 50 100 b 46 62 38 54 0 50 b 38 46 46 38 50 0'; x = 300; y = ($hy - 250); r = 0; o = $false },
+        @{ p = 'm 0 20 b 20 0 40 0 60 20 b 80 40 100 40 120 20 b 140 0 160 0 180 20'; x = 770; y = ($hy - 260); r = -8; o = $true },
+        @{ p = 'm 0 0 l 90 0 l 90 -20 l 130 10 l 90 40 l 90 20 l 0 20 l 0 0'; x = 190; y = ($hy + 250); r = -25; o = $false },
+        @{ p = 'm 50 0 b 54 38 62 46 100 50 b 62 54 54 62 50 100 b 46 62 38 54 0 50 b 38 46 46 38 50 0'; x = 880; y = ($hy + 200); r = 15; o = $false })
+      for ($di = 0; $di -lt $shapes.Count; $di++) {
+        $sh = $shapes[$di]; $ds = T ($x.s + $di * 0.22); $yy = [int][Math]::Max(110, [Math]::Min(1780, $sh.y)); $dur = [int](([double]$x.e - [double]$x.s - $di * 0.22) * 1000)
+        $fill = if ($sh.o) { ('\1a&HFF&\3c{0}\bord10' -f $dcol) } else { ('\1c{0}\3c&H00FFFFFF&\bord7' -f $dcol) }
+        $ev += ('Dialogue: 7,{0},{1},Tit,,0,0,0,,{{\an7\pos({2},{3})\p1\shad3\4a&HA0&{4}\frz{5}\fscx0\fscy0\t(0,180,\fscx165\fscy165)\t(180,300,\fscx145\fscy145)\t(300,{6},\frz{7})\fad(0,180)}}{8}{{\p0}}' -f $ds, $e, ($sh.x - 60), ($yy - 55), $fill, $sh.r, $dur, ($sh.r * -1), $sh.p)
+      }
     }
     elseif ($x.n -eq 'lettermask') {
       $ws = @((Clean $fx.line).ToUpper() -split '\s+' | Where-Object { $_ } | Select-Object -First 4); $longest = ($ws | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
@@ -392,7 +415,7 @@ function Render($spec, $dir, $bitK) {
   $F = PlanFx $spec $total
   # BEHIND_1: when a person is steady in the picture, colour, big word, wall and strip go BEHIND them
   $srcM = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { (Join-Path $dir 'src.bin') }
-  $bhNames = @('colourframe', 'bigword', 'wallfall', 'strip'); $bhN = @($F.list | Where-Object { $bhNames -contains $_.n }).Count
+  $bhNames = @('colourframe', 'bigword', 'wallfall', 'strip', 'colourcycle', 'reelscroll'); $bhN = @($F.list | Where-Object { $bhNames -contains $_.n }).Count
   $hasMatte = $false; $matteFile = Join-Path $dir 'matte.mp4'; Remove-Item $matteFile -ErrorAction SilentlyContinue
   if ($bhN -gt 0 -and [string]$spec.fx.behind -ne 'off' -and -not (Test-Path (Join-Path $dir 'voice.bin'))) {
     $py = MattePy; $msc = Join-Path $root 'matte.py'
@@ -490,7 +513,7 @@ function Render($spec, $dir, $bitK) {
   $srcIn0 = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { 'src.bin' }
   # BEHIND_1: the wall and the strip are made from the owner's own past posts when the studio sends their pictures
   # (fx.wall = picture addresses); with fewer than six usable ones, stills from this same video are used instead
-  $needWall = @($F.list | Where-Object { $_.n -eq 'wallfall' -or $_.n -eq 'strip' }).Count -gt 0; $wallOk = $false
+  $needWall = @($F.list | Where-Object { $_.n -eq 'wallfall' -or $_.n -eq 'strip' -or $_.n -eq 'reelscroll' }).Count -gt 0; $wallOk = $false
   $wl = @(); if ($null -ne $spec.fx -and $null -ne $spec.fx.wall) { $wl = @($spec.fx.wall | Where-Object { $_ } | Select-Object -First 24) }
   if ($needWall -and $wl.Count -ge 6) {
     Get-ChildItem $dir -Filter 'wt*.jpg' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
@@ -519,6 +542,11 @@ function Render($spec, $dir, $bitK) {
     Push-Location $dir; try { & ffmpeg @pa 2>&1 | Out-Null } finally { Pop-Location }
   }
   $fi = 0
+  # REEL4_1: the cycle colours come from the studio's look (fx.cycle), else its own two colours plus a blue and a purple
+  $cyc = @(); if ($null -ne $spec.fx -and $null -ne $spec.fx.cycle) { foreach ($c in @($spec.fx.cycle)) { $h = FxHex $c ''; if ($h) { $cyc += $h } } }
+  if ($cyc.Count -lt 2) { $cyc = @($F.accent, '7FA7D9', '9B7BC4', $F.color) }
+  $cycBg = { param($o, $s) $q = "color=c=0x$($cyc[0]):s=1080x1920:r=30"; $n = $cyc.Count; $per = & $fxN (0.5 * $n); for ($c2 = 1; $c2 -lt $n; $c2++) { $q += ",drawbox=c=0x$($cyc[$c2]):t=fill:enable='between(mod(t-$s,$per),$(& $fxN (0.5 * $c2)),$(& $fxN (0.5 * ($c2 + 1))))'" }; return $q + "[${o}bg];" }
+  $scrollBg = { param($o, $s, $inN) "color=c=black:s=1080x1920:r=30[${o}b0];[${inN}:v]format=yuv420p,split[${o}w1][${o}w2];[${o}w1][${o}w2]vstack[${o}ww];[${o}b0][${o}ww]overlay=x=0:y='-mod((t-$s)*420,2880)',drawbox=c=black@0.22:t=fill[${o}bg];" }
   foreach ($x in @($F.list)) {
     $s = & $fxN $x.s; $e = & $fxN $x.e; $en = "enable='between(t,$s,$e)'"; $o = "fx$fi"
     if ($hasMatte -and $bhNames -contains $x.n) {
@@ -539,8 +567,27 @@ function Render($spec, $dir, $bitK) {
         $inN = $off + $bIn.Count + $xIn.Count; $xIn += 'strip.png'; $sp = & $fxN (3880 / ([double]$x.e - [double]$x.s)); $sty = [int][Math]::Max(250, [Math]::Min(760, $F.top * 1920 - 150))
         [void]$g.Append($pa + "[${inN}:v]scale=iw*1.4:-2[${o}st];[${o}s][${o}st]overlay=x='1080-(t-$s)*$sp':y=${sty}[${o}sb];[${o}sb][${o}pa]overlay=shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];")
       }
+      elseif ($x.n -eq 'colourcycle') {
+        [void]$g.Append($pa + "[${o}s]nullsink;" + (& $cycBg $o $s) + "[${o}bg][${o}pa]${pov}[${o}c];[${o}m][${o}c]overlay=${en}[$o];")
+      }
+      elseif ($x.n -eq 'reelscroll' -and (Test-Path (Join-Path $dir 'wall.png')) -and (Get-Item (Join-Path $dir 'wall.png')).Length -gt 5000) {
+        $inN = $off + $bIn.Count + $xIn.Count; $xIn += 'wall.png'
+        [void]$g.Append($pa + "[${o}s]nullsink;" + (& $scrollBg $o $s $inN) + "[${o}bg][${o}pa]${pov}[${o}c];[${o}m][${o}c]overlay=${en}[$o];")
+      }
       else { [void]$g.Append($pa + "[${o}s]nullsink;[${o}pa]nullsink;[${o}m]null[$o];") }
       $cur = $o
+    }
+    elseif ($x.n -eq 'snap') {
+      # REEL4_1: a white flash, black and white with a little more contrast, a flash back to colour
+      $f1 = & $fxN ([double]$x.s + 0.08); $f2 = & $fxN ([double]$x.e - 0.08)
+      [void]$g.Append("[$cur]hue=s=0:${en},eq=contrast=1.18:${en},drawbox=c=white@0.7:t=fill:enable='between(t,$s,$f1)+between(t,$f2,$e)'[$o];"); $cur = $o
+    }
+    elseif ($x.n -eq 'colourcycle') {
+      [void]$g.Append((& $cycBg $o $s) + "[$cur]split[${o}m][${o}s];[${o}s]scale=810:1440[${o}ss];[${o}bg][${o}ss]overlay=135:330:shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
+    }
+    elseif ($x.n -eq 'reelscroll' -and (Test-Path (Join-Path $dir 'wall.png')) -and (Get-Item (Join-Path $dir 'wall.png')).Length -gt 5000) {
+      $inN = $off + $bIn.Count + $xIn.Count; $xIn += 'wall.png'
+      [void]$g.Append((& $scrollBg $o $s $inN) + "[$cur]split[${o}m][${o}s];[${o}s]scale=810:1440[${o}ss];[${o}bg][${o}ss]overlay=135:240:shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
     }
     elseif ($x.n -eq 'colourframe') {
       [void]$g.Append("color=c=0x$($F.color):s=1080x1920:r=30[${o}bg];[$cur]split[${o}m][${o}s];[${o}s]scale=810:1440[${o}ss];[${o}bg][${o}ss]overlay=135:330:shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];"); $cur = $o
