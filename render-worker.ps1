@@ -1,4 +1,4 @@
-# The free editor's worker. Asks each studio for its next video job, renders it with ffmpeg
+﻿# The free editor's worker. Asks each studio for its next video job, renders it with ffmpeg
 # (cuts, one header line above the head, captions, music), saves the finished video straight
 # into that studio's Drive video folder through the upload link the studio hands over, and
 # reports back. Costs nothing to run. Studios and their worker keys are in studios.json
@@ -95,6 +95,14 @@ function PlanEdit($spec) {
   $keep = @($spec.keep | Sort-Object { [double]$_.start })
   $words = @(); foreach ($w in @($spec.words)) { if ($null -ne $w -and @($w).Count -ge 3) { $words += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; w = [string]$w[2] } } }
   $tight = ($words.Count -gt 0 -and [string]$look.tight -ne 'off')
+  # TALKONLY_1 (2026-12-15): the pause cut is only for talking videos. When the kept footage is mostly not talking
+  # (salon work, a reveal, a result: few words spread over a long stretch), cutting the gaps between words would
+  # throw the footage away and leave a few seconds of words. Then the kept pieces stay whole, captions still show.
+  if ($tight -and [string]$look.tight -ne 'always') {
+    $kSec = 0.0; $kWords = 0; $kSpoken = 0.0
+    foreach ($k in $keep) { $ks = [double]$k.trim; $ke = $ks + [double]$k.length; $kSec += [Math]::Max(0, $ke - $ks); $in = @($words | Where-Object { $_.s -ge $ks - 0.06 -and $_.e -le $ke + 0.06 }); $kWords += $in.Count; foreach ($w in $in) { $kSpoken += [Math]::Max(0, $w.e - $w.s) } }
+    if ($kSec -gt 0 -and ($kWords / $kSec -lt 1.2 -or $kSpoken / $kSec -lt 0.35)) { $tight = $false; [void](Say ("    little talking ({0} words in {1:0.#} s): kept whole, no pause cut" -f $kWords, $kSec)) }
+  }
   # TIGHT_2 (2026-12-15, Courtland: "make sure the free editor cuts down when possible"): before the pieces are
   # built, words that carry no meaning are marked to go: a spoken aside set off by a comma (like, / you know, /
   # I mean, / basically, / actually, / literally,), a "So" that only opens a sentence, a word said twice in a
