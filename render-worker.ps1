@@ -1013,6 +1013,19 @@ foreach ($st in $studios) {
       # a part that runs past the end of the original is cut to the original's length
       $fit = @(); foreach ($k in @($spec.keep)) { $ks = [double]$k.trim; $kl = [double]$k.length; if ($ks -ge $srcLen - 0.2) { continue }; if ($ks + $kl -gt $srcLen) { $k.length = [Math]::Round($srcLen - $ks - 0.05, 3) }; $fit += $k }
       if ($fit.Count) { $spec.keep = $fit }
+      # FULLCLIP_1 (2026-12-15): a short clip with little talking (salon work, a reveal, a result) keeps its whole real
+      # length, even when the plan picked only part of it. Titles move with it, from the plan's timeline to the clip's own.
+      if ($srcLen -le 90 -and [string]$spec.look.tight -ne 'always' -and -not $spec.voice -and $null -eq $spec.PSObject.Properties['seekAt']) {
+        $nW = 0; foreach ($w in @($spec.words)) { if ($null -ne $w -and @($w).Count -ge 3) { $nW++ } }
+        $kSum = 0.0; foreach ($k in @($spec.keep)) { $kSum += [double]$k.length }
+        if ($nW / $srcLen -lt 1.2 -and $kSum -lt $srcLen - 0.5) {
+          $old = @($spec.keep | Sort-Object { [double]$_.trim })
+          $toSrc = { param($x) $acc = 0.0; foreach ($k in $old) { $l = [double]$k.length; if ($x -le $acc + $l) { return [double]$k.trim + ($x - $acc) }; $acc += $l }; return [Math]::Min($srcLen, $x) }
+          foreach ($tt in @($spec.titles)) { if ($null -eq $tt) { continue }; if ([double]$tt.s -ge 0.3) { $tt.s = [Math]::Round((& $toSrc ([double]$tt.s)), 3) }; if ($null -ne $tt.PSObject.Properties['e']) { $tt.e = [Math]::Round((& $toSrc ([double]$tt.e)), 3) } }
+          $spec.keep = @([pscustomobject]@{ trim = 0.0; length = [Math]::Round($srcLen - 0.05, 3) })
+          [void](Say ("    little talking ({0} words in {1:0.#} s): the whole clip is kept, not only {2:0.#} s of it" -f $nW, $srcLen, $kSum))
+        }
+      }
       if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
       if ($spec.voice) { & $curl -s -L --max-time 900 -o (Join-Path $dir 'voice.bin') (DriveUrl $spec.voice); if ((Get-Item (Join-Path $dir 'voice.bin')).Length -lt 20000) { throw 'the Spanish voice would not download' } }
       $total = Render $spec $dir 0
