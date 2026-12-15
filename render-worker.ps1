@@ -101,7 +101,7 @@ function PlanEdit($spec) {
   if ($tight -and [string]$look.tight -ne 'always') {
     $kSec = 0.0; $kWords = 0; $kSpoken = 0.0
     foreach ($k in $keep) { $ks = [double]$k.trim; $ke = $ks + [double]$k.length; $kSec += [Math]::Max(0, $ke - $ks); $in = @($words | Where-Object { $_.s -ge $ks - 0.06 -and $_.e -le $ke + 0.06 }); $kWords += $in.Count; foreach ($w in $in) { $kSpoken += [Math]::Max(0, $w.e - $w.s) } }
-    if ($kSec -gt 0 -and ($kWords / $kSec -lt 1.2 -or $kSpoken / $kSec -lt 0.35)) { $tight = $false; [void](Say ("    little talking ({0} words in {1:0.#} s): kept whole, no pause cut" -f $kWords, $kSec)) }
+    if ($kSec -gt 0 -and $kWords / $kSec -lt 1.2) { $tight = $false; [void](Say ("    little talking ({0} words in {1:0.#} s): kept whole, no pause cut" -f $kWords, $kSec)) }
   }
   # TIGHT_2 (2026-12-15, Courtland: "make sure the free editor cuts down when possible"): before the pieces are
   # built, words that carry no meaning are marked to go: a spoken aside set off by a comma (like, / you know, /
