@@ -95,6 +95,32 @@ function PlanEdit($spec) {
   $keep = @($spec.keep | Sort-Object { [double]$_.start })
   $words = @(); foreach ($w in @($spec.words)) { if ($null -ne $w -and @($w).Count -ge 3) { $words += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; w = [string]$w[2] } } }
   $tight = ($words.Count -gt 0 -and [string]$look.tight -ne 'off')
+  # TIGHT_2 (2026-12-15, Courtland: "make sure the free editor cuts down when possible"): before the pieces are
+  # built, words that carry no meaning are marked to go: a spoken aside set off by a comma (like, / you know, /
+  # I mean, / basically, / actually, / literally,), a "So" that only opens a sentence, a word said twice in a
+  # row (the the), and a restart (the same 2-5 words said again within 4 seconds: the last take stays).
+  # Whole sentences are never cut, and the hook keeps its place.
+  if ($tight -and [string]$look.tight -ne 'light') {
+    $nw = { param($x) ([string]$x).ToLower() -replace "[^a-z0-9']", '' }
+    for ($i = 0; $i -lt $words.Count; $i++) { $words[$i] | Add-Member d $false -Force }
+    for ($i = 0; $i -lt $words.Count; $i++) {
+      $w = $words[$i]; $t1 = & $nw $w.w; $comma = $w.w -match ',$'
+      $prevEnd = ($i -eq 0) -or ($words[$i - 1].w -match '[.?!]$')
+      if ($comma -and $t1 -in @('like', 'basically', 'actually', 'literally')) { $w.d = $true; continue }
+      if ($comma -and $i -gt 0 -and (($t1 -eq 'know' -and (& $nw $words[$i - 1].w) -eq 'you') -or ($t1 -eq 'mean' -and (& $nw $words[$i - 1].w) -eq 'i'))) { $w.d = $true; $words[$i - 1].d = $true; continue }
+      if ($prevEnd -and $t1 -eq 'so' -and $i + 1 -lt $words.Count -and $words[$i + 1].s - $w.e -lt 0.6 -and -not ($words[$i + 1].w -match '[.?!]$')) { $w.d = $true; continue }
+      if ($i + 1 -lt $words.Count -and $t1 -ne '' -and $t1 -eq (& $nw $words[$i + 1].w) -and $words[$i + 1].s - $w.e -lt 0.6 -and $t1 -notin @('very', 'really', 'so', 'no', 'yes', 'bye', 'go')) { $w.d = $true; continue }
+    }
+    for ($k = 5; $k -ge 2; $k--) {
+      for ($i = 0; $i + 2 * $k -le $words.Count; $i++) {
+        for ($j = $i + $k; $j -le [Math]::Min($words.Count - $k, $i + $k + 3); $j++) {
+          if ($words[$j].s - $words[$i].s -gt 4) { break }
+          $same = $true; for ($q = 0; $q -lt $k; $q++) { if ((& $nw $words[$i + $q].w) -ne (& $nw $words[$j + $q].w)) { $same = $false; break } }
+          if ($same) { for ($q = $i; $q -lt $j; $q++) { $words[$q].d = $true }; break }
+        }
+      }
+    }
+  }
   # OPEN_1 / TRIM_1: the studio may send, in the original's seconds and always as whole sentences,
   #   open = [s, e]            the sentence the finished video opens on (it is moved to the front)
   #   only = [[s, e], ...]     the sentences that stay; everything else said is left out
@@ -111,19 +137,19 @@ function PlanEdit($spec) {
       if (-not $in.Count) { $raw += [pscustomobject]@{ s = $ks; e = $ke; w = @(); z = 1 }; continue }
       $run = $null; $prevEnd = $ks; $skipped = $false; $pw = $ks
       foreach ($w in $in) {
-        if ($w.w -match '^(u+h*m*|u+m+|e+r+m*|a+h+|h+m+|m+)[,.]?$') { $skipped = $true; $pw = $w.e; continue }
+        if ($w.w -match '^(u+h*m*|u+m+|e+r+m*|a+h+|h+m+|m+)[,.]?$' -or $w.d) { $skipped = $true; $pw = $w.e; continue }
         $mid = ($w.s + $w.e) / 2; $z = 1
         if ($open -and $mid -ge $open[0] -and $mid -lt $open[1]) { $z = -1 }
         elseif ($useOnly -and $only.Count) { $z = 0; for ($oi = 0; $oi -lt $only.Count; $oi++) { if ($mid -ge $only[$oi][0] -and $mid -lt $only[$oi][1]) { $z = $oi + 2; break } } }
         $gap = if ($run) { $w.s - $run.last } else { 0 }
-        if ($run -and ($z -ne $run.z -or $gap -gt 0.4 -or ($skipped -and $gap -gt 0.15))) {
-          $run.e = [Math]::Min($ke, [Math]::Min($run.last + 0.15, [Math]::Max($run.last, $w.s - 0.02))); $raw += $run; $prevEnd = $run.e; $run = $null
+        if ($run -and ($z -ne $run.z -or $gap -gt 0.3 -or ($skipped -and $gap -gt 0.1))) {
+          $run.e = [Math]::Min($ke, [Math]::Min($run.last + 0.1, [Math]::Max($run.last, $w.s - 0.02))); $raw += $run; $prevEnd = $run.e; $run = $null
         }
         if ($z -eq 0) { $pw = $w.e; $skipped = $false; continue }
-        if (-not $run) { $run = [pscustomobject]@{ s = [Math]::Max($prevEnd, [Math]::Max($ks, [Math]::Max($w.s - 0.1, [Math]::Min($w.s, $pw)))); e = 0.0; last = 0.0; w = @(); z = $z } }
+        if (-not $run) { $run = [pscustomobject]@{ s = [Math]::Max($prevEnd, [Math]::Max($ks, [Math]::Max($w.s - 0.06, [Math]::Min($w.s, $pw)))); e = 0.0; last = 0.0; w = @(); z = $z } }
         $run.w += $w; $run.last = $w.e; $skipped = $false; $pw = $w.e
       }
-      if ($run) { $run.e = [Math]::Min($ke, $run.last + 0.2); $raw += $run }
+      if ($run) { $run.e = [Math]::Min($ke, $run.last + 0.15); $raw += $run }
     }
     $sg = @(); $fr = 0; $lastB = 0
     foreach ($r in $raw) {
