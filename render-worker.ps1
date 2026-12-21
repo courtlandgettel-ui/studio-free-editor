@@ -643,7 +643,21 @@ function Render($spec, $dir, $bitK) {
     $tt = & $fxN $total; $el = & $fxN $F.endLen
     [void]$g.Append("[$cur]tpad=stop_mode=clone:stop_duration=${el},boxblur=24:2:enable='gte(t,$tt)',hue=s=0.2:enable='gte(t,$tt)',drawbox=c=black@0.38:t=fill:enable='gte(t,$tt)'[fxend];[ac]apad=pad_dur=${el}[acp];"); $cur = 'fxend'
   } else { [void]$g.Append('[ac]anull[acp];') }
-  [void]$g.Append("[$cur]ass=job.ass" + $fonts + ",format=yuv420p[v];")
+  # LOGO_1: the studio's own logo. A small mark in the top-left corner, under the header line and clear of the captions
+  # and of the platform buttons on the right; a bigger one on the end card when the video has one. The studio sends the
+  # logo picture itself (spec.logo.b64) only when the owner has "Add my logo to my videos" on.
+  $hasLogo = $false
+  if ($null -ne $spec.logo -and $spec.logo.b64) {
+    try { [IO.File]::WriteAllBytes((Join-Path $dir 'logo.png'), [Convert]::FromBase64String([string]$spec.logo.b64)); $hasLogo = ((Get-Item (Join-Path $dir 'logo.png')).Length -gt 200) } catch { $hasLogo = $false }
+  }
+  if ($hasLogo) {
+    $lgN = $off + $bIn.Count + $xIn.Count; $xIn += 'logo.png'
+    $tEnd = if ($F.endLen -gt 0) { & $fxN $total } else { '99999' }
+    [void]$g.Append("[$cur]ass=job.ass" + $fonts + ",format=yuv420p[lgv0];[${lgN}:v]format=rgba,split=2[lga][lgb];")
+    [void]$g.Append("[lga]scale=250:116:force_original_aspect_ratio=decrease,split[lgs1][lgs2];[lgs2]pad=iw+28:ih+22:14:11:color=0xFBF7F1@0.88,drawbox=x=0:y=0:w=iw:h=ih:color=0xFBF7F1@0.88:t=fill:replace=1[lgp];[lgp][lgs1]overlay=14:11[lgm];[lgv0][lgm]overlay=40:262:shortest=1:enable='lt(t,$tEnd)'[lgv1];")
+    if ($F.endLen -gt 0 -and $spec.logo.end) { [void]$g.Append("[lgb]scale=520:300:force_original_aspect_ratio=decrease,split[lge1][lge2];[lge2]pad=iw+48:ih+36:24:18:color=0xFBF7F1@0.92,drawbox=x=0:y=0:w=iw:h=ih:color=0xFBF7F1@0.92:t=fill:replace=1[lep];[lep][lge1]overlay=24:18[lge];[lgv1][lge]overlay=(W-w)/2:360:shortest=1:enable='gte(t,$tEnd)',format=yuv420p[v];") }
+    else { [void]$g.Append("[lgb]nullsink;[lgv1]format=yuv420p[v];") }
+  } else { [void]$g.Append("[$cur]ass=job.ass" + $fonts + ",format=yuv420p[v];") }
   $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
   $mIn = $off + $bIn.Count + $xIn.Count
   if ($hasMusic) {
@@ -1049,6 +1063,11 @@ foreach ($st in $studios) {
     }
     $jobsDone++
   }
+}
+# XCHAT_1: X messages for studios whose owner turned them on (this PC only; the X Chat kit and the locked key live here)
+if ($isWin -and -not $cloud -and -not $SpecFile -and -not $ToolsOnly -and (Test-Path (Join-Path $root 'xchat-worker.py'))) {
+  $py = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
+  if (Test-Path $py) { try { & $py -I (Join-Path $root 'xchat-worker.py') --quiet 2>&1 | Out-Null } catch { Say ('xchat: ' + $_.Exception.Message) } }
 }
 # heartbeat for the scheduled run: when the free editor last checked the studios
 if ($Quiet) { Set-Content -Path (Join-Path $root "last-check.txt") -Value ("{0}  checked {1} studios, {2} jobs done" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $studios.Count, $jobsDone) -Encoding utf8 }
