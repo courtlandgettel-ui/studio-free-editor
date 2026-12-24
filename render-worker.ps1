@@ -15,7 +15,7 @@ $curl = if ($isWin) { 'curl.exe' } else { 'curl' }
 $cloud = [bool]$env:GITHUB_ACTIONS
 $studios = @(); if (-not $SpecFile -and -not $ToolsOnly) { if ($env:STUDIOS_JSON) { $studios = $env:STUDIOS_JSON | ConvertFrom-Json } else { $studios = Get-Content (Join-Path $root "studios.json") -Raw | ConvertFrom-Json } }
 # fonts: Windows has its own; the cloud machine gets free look-alikes when the first job arrives
-$FONT = if ($isWin) { @{ head = 'Comic Sans MS'; cap = 'Segoe UI Black'; box = 'Arial Black'; serif = 'Georgia'; clean = 'Segoe UI Semibold' } } else { @{ head = 'Comic Neue'; cap = 'Montserrat Black'; box = 'Montserrat ExtraBold'; serif = 'DejaVu Serif'; clean = 'Montserrat SemiBold' } }
+$FONT = if ($isWin) { @{ head = 'Comic Sans MS'; cap = 'Segoe UI Black'; box = 'Arial Black'; serif = 'Georgia'; clean = 'Segoe UI Semibold'; hand = 'Ink Free' } } else { @{ head = 'Comic Neue'; cap = 'Montserrat Black'; box = 'Montserrat ExtraBold'; serif = 'DejaVu Serif'; clean = 'Montserrat SemiBold'; hand = 'Comic Neue' } }
 # the cloud log is public: studios are numbered there, never named
 if ($cloud) { for ($si = 0; $si -lt @($studios).Count; $si++) { $studios[$si].name = 'studio ' + ($si + 1) } }
 $toolsReady = $isWin
@@ -337,17 +337,26 @@ function GetSrc($src) {
 function FxHex($h, $d) { $x = ([string]$h).TrimStart('#'); if ($x -notmatch '^[0-9A-Fa-f]{6}$') { $x = $d }; return $x.ToUpper() }
 function FxWrap($t, $n) { $out = @(); $line = ''; foreach ($w in ((Clean $t) -split '\s+')) { if (-not $w) { continue }; if ($line -and ($line.Length + 1 + $w.Length) -gt $n) { $out += $line; $line = $w } else { $line = if ($line) { "$line $w" } else { $w } } }; if ($line) { $out += $line }; return $out }
 function PlanFx($spec, $total) {
-  $R = [pscustomobject]@{ list = @(); punch = @(); endLen = 0.0; color = 'A65A44'; accent = 'F7A8C4'; top = 0.3; big = $false }
+  $R = [pscustomobject]@{ list = @(); punch = @(); endLen = 0.0; color = 'A65A44'; accent = 'F7A8C4'; top = 0.3; big = $false; pull = 0.0; mw = 0.0; mh = 0.0; xs = @() }
   $fx = $spec.fx; if ($null -eq $fx -or $spec.voice) { return $R }
   $R.color = FxHex $fx.color 'A65A44'; $R.accent = FxHex $fx.accent 'F7A8C4'
   $names = @(); foreach ($n in @($fx.names)) { $n = ([string]$n).ToLower().Trim(); if ($n -and $names -notcontains $n) { $names += $n } }
+  # HOOKS7_1: an opening move the owner chose for this one video, in its first seconds
+  #   pullback    starts 3x close on the subject and eases back out over 1.5 s
+  #   handwrite   the opening line writes itself on, line by line, in a handwriting font
+  #   lowbattery  a drawn phone-style pop-up card drops in with the opening line, then leaves
+  if ($names -contains 'pullback' -and $total -ge 3) { $R.pull = 1.5 }
+  if ($names -contains 'handwrite' -and (Clean $fx.hand) -and $total -ge 3.2) { $R.list += [pscustomobject]@{ n = 'handwrite'; s = 0.12; e = 2.6 } }
+  elseif ($names -contains 'lowbattery' -and (Clean $fx.pop) -and $total -ge 3.4) { $R.list += [pscustomobject]@{ n = 'lowbattery'; s = 0.3; e = 3.0 } }
+  # a short video (under 8 s) still gets the words that follow, straight after any opening move
+  if ($total -lt 8 -and $total -ge 4.5 -and $names -contains 'wordsfollow' -and (Clean $fx.follow)) { $w0 = $(if ($R.pull -gt 0 -or @($R.list).Count) { 1.7 } else { 0.6 }); $R.list += [pscustomobject]@{ n = 'wordsfollow'; s = $w0; e = [Math]::Round([Math]::Min($total - 0.3, $w0 + 4.4), 2) } }
   if (-not $names.Count -or $total -lt 8) { return $R }
-  $need = @{ bigword = 'word'; lettermask = 'line'; card = 'card'; endcard = 'ask' }
-  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6; snap = 3.6; colourcycle = 4.0; reelscroll = 3.6; doodle = 3.6 }
+  $need = @{ bigword = 'word'; lettermask = 'line'; card = 'card'; endcard = 'ask'; wordsfollow = 'follow' }
+  $len = @{ colourframe = 2.4; bigword = 4.0; lettermask = 2.6; wallfall = 3.2; strip = 4.0; card = 4.6; snap = 3.6; colourcycle = 4.0; reelscroll = 3.6; doodle = 3.6; wordsfollow = 4.4 }
   $body = @(); foreach ($n in $names) { if (-not $len.ContainsKey($n)) { continue }; if ($need.ContainsKey($n) -and -not (Clean $fx.($need[$n]))) { continue }; $body += $n }
   if ($names -contains 'punch') { $R.punch += , @(0.0, 2.4, 1.6); $s = [Math]::Round($total * 0.86, 2); if ($s -gt 6 -and $s + 1.4 -lt $total - 0.3) { $R.punch += , @($s, ($s + 1.4), 0.3) } }
   if ($names -contains 'endcard' -and (Clean $fx.ask)) { $R.endLen = 2.6 }
-  $a = $(if (@($R.punch).Count) { 2.6 } else { 1.5 }); $b = $total - 1.2; $max = [int][Math]::Floor(($b - $a) / 4.5); if ($body.Count -gt $max) { $body = @($body | Select-Object -First ([Math]::Max(0, $max))) }
+  $a = $(if (@($R.punch).Count) { 2.6 } else { 1.5 }); if ($R.pull -gt 0 -or @($R.list).Count) { $a = [Math]::Max($a, 3.1) }; $b = $total - 1.2; $max = [int][Math]::Floor(($b - $a) / 4.5); if ($body.Count -gt $max) { $body = @($body | Select-Object -First ([Math]::Max(0, $max))) }
   if ($body.Count) {
     $slot = ($b - $a) / $body.Count
     for ($i = 0; $i -lt $body.Count; $i++) { $n = $body[$i]; $l = [Math]::Min($len[$n], $slot * 0.8); $s = [Math]::Round($a + $i * $slot + ($slot - $l) * 0.35, 2); $R.list += [pscustomobject]@{ n = $n; s = $s; e = [Math]::Round($s + $l, 2) } }
@@ -403,6 +412,49 @@ function FxAss($spec, $F, $path, $total, $maskPath, $backPath) {
         $ev += ('Dialogue: 7,{0},{1},Tit,,0,0,0,,{{\an7\pos({2},{3})\p1\shad3\4a&HA0&{4}\frz{5}\fscx0\fscy0\t(0,180,\fscx165\fscy165)\t(180,300,\fscx145\fscy145)\t(300,{6},\frz{7})\fad(0,180)}}{8}{{\p0}}' -f $ds, $e, ($sh.x - 60), ($yy - 55), $fill, $sh.r, $dur, ($sh.r * -1), $sh.p)
       }
     }
+    elseif ($x.n -eq 'handwrite') {
+      # HOOKS7_1: the opening line writes itself on, one line after another, in the look's colour with a white edge
+      $lines = @(FxWrap $fx.hand 15 | Select-Object -First 3); $n = [Math]::Max(1, $lines.Count); $fs = $(if ($n -ge 3) { 100 } else { 124 }); $step = [Math]::Round($fs * 1.08); $y0 = 470 - ($n - 1) * $step / 2
+      $per = [int](1500 / $n); $hc = AssColor $F.color
+      for ($i = 0; $i -lt $lines.Count; $i++) {
+        $t0 = $i * $per; $yy = [int]($y0 + $i * $step); $wpx = [Math]::Min(1000, [int]($lines[$i].Length * $fs * 0.52) + 40); $l0 = [int](540 - $wpx / 2)
+        $ev += ('Dialogue: 8,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,{2})\fn{3}\fs{4}\b1\bord9\3c&H00FFFFFF&\shad3\4a&HA0&\c{5}\clip({6},0,{6},1920)\t({7},{8},\clip({6},0,{9},1920))\fad(0,220)}}{10}' -f $s, $e, $yy, $FONT.hand, $fs, $hc, $l0, $t0, ($t0 + $per), ($l0 + $wpx), $lines[$i])
+      }
+    }
+    elseif ($x.n -eq 'lowbattery') {
+      # HOOKS7_1: our own drawn pop-up card (not any phone maker's art or words): a battery running low and the opening line
+      $tl = @(FxWrap $fx.pop 20 | Select-Object -First 2); $L = 90; $Tp = 210; $in = [double]$x.s + 0.28; $out = [double]$x.e - 0.28
+      $parts = @(
+        @{ d = '{\p1}m 40 0 l 860 0 b 882 0 900 18 900 40 l 900 200 b 900 222 882 240 860 240 l 40 240 b 18 240 0 222 0 200 l 0 40 b 0 18 18 0 40 0{\p0}'; dx = 0; dy = 0; st = '\1c&H00F7F7F7&\bord0\shad6\4a&HB0&\4c&H00000000&'; ly = 4 },
+        @{ d = '{\p1}m 0 0 l 96 0 l 96 50 l 0 50 l 0 0{\p0}'; dx = 46; dy = 52; st = '\1a&HFF&\bord5\3c&H00303030&\shad0'; ly = 5 },
+        @{ d = '{\p1}m 0 0 l 10 0 l 10 22 l 0 22 l 0 0{\p0}'; dx = 147; dy = 66; st = '\1c&H00303030&\bord0\shad0'; ly = 5 },
+        @{ d = '{\p1}m 0 0 l 18 0 l 18 38 l 0 38 l 0 0{\p0}'; dx = 53; dy = 58; st = '\1c&H003030E0&\bord0\shad0'; ly = 5 },
+        @{ d = ($tl -join '\N'); dx = 200; dy = 34; st = ('\fn{0}\b1\fs56\bord0\shad0\c&H00222222&' -f $FONT.clean); ly = 6 },
+        @{ d = 'Keep watching'; dx = 200; dy = 176; st = ('\fn{0}\fs38\bord0\shad0\c&H00707070&' -f $FONT.clean); ly = 6 })
+      foreach ($pt in $parts) {
+        $px = $L + $pt.dx; $py = $Tp + $pt.dy; $up = -300 + $pt.dy
+        $ev += ('Dialogue: {0},{1},{2},Tit,,0,0,0,,{{\an7\move({3},{4},{3},{5}){6}}}{7}' -f $pt.ly, $s, (T $in), $px, $up, $py, $pt.st, $pt.d)
+        $ev += ('Dialogue: {0},{1},{2},Tit,,0,0,0,,{{\an7\pos({3},{4}){5}}}{6}' -f $pt.ly, (T $in), (T $out), $px, $py, $pt.st, $pt.d)
+        $ev += ('Dialogue: {0},{1},{2},Tit,,0,0,0,,{{\an7\move({3},{4},{3},{5}){6}}}{7}' -f $pt.ly, (T $out), $e, $px, $py, $up, $pt.st, $pt.d)
+      }
+    }
+    elseif ($x.n -eq 'wordsfollow') {
+      # HOOKS7_1: big words stand behind the person and slide along with them as they walk; with nobody steady in the picture they drift across the top
+      $ws = @((Clean $fx.follow).ToUpper() -split '\s+' | Where-Object { $_ } | Select-Object -First 2); $long = ($ws | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+      # one line across, at head height: the head hides the middle of the words and the ends show either side
+      $txt = ($ws -join ' '); $fs = [Math]::Min(330, [Math]::Floor(1010 / ([Math]::Max(4, $txt.Length) * 0.62)))
+      $wy = [int][Math]::Max($fs * 0.5 + 60, [Math]::Min(1150, [double]$F.top * 1920 + $fs * 0.22))
+      $st = ('\an5\fn{0}\b1\fs{1}\bord0\shad5\4c&H00202020&\4a&H90&\c{2}' -f $FONT.box, $fs, $acc)
+      $fpath = @($x.path)
+      if ($backPath -and $fpath.Count -ge 2) {
+        for ($i = 0; $i -lt $fpath.Count - 1; $i++) {
+          $a0 = $fpath[$i]; $a1 = $fpath[$i + 1]; $fad = $(if ($i -eq 0) { '\fad(200,0)' } elseif ($i -eq $fpath.Count - 2) { '\fad(0,200)' } else { '' })
+          $bk += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{{2}\move({3},{5},{4},{5}){6}}}{7}' -f (T $a0[0]), (T $a1[0]), $st, [int]$a0[1], [int]$a1[1], $wy, $fad, $txt)
+        }
+      } else {
+        $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{{2}\move(400,560,680,560)\fad(200,200)}}{3}' -f $s, $e, $st, $txt)
+      }
+    }
     elseif ($x.n -eq 'lettermask') {
       $ws = @((Clean $fx.line).ToUpper() -split '\s+' | Where-Object { $_ } | Select-Object -First 4); $longest = ($ws | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
       $fs = [Math]::Min(430, [Math]::Floor(1010 / ([Math]::Max(2, $longest) * 0.66))); $fs = [Math]::Min($fs, [Math]::Floor(1500 / ([Math]::Max(1, $ws.Count) * 0.9))); $step = [Math]::Round($fs * 0.9); $y0 = 960 - ($ws.Count - 1) * $step / 2
@@ -413,7 +465,7 @@ function FxAss($spec, $F, $path, $total, $maskPath, $backPath) {
     $lines = @(FxWrap $fx.ask 20 | Select-Object -First 4)
     $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{\an5\pos(540,820)\fn{2}\i1\fs92\bord0\shad0\c&H00FFFFFF&\fad(250,0)}}{3}' -f (T ($total + 0.15)), (T ($total + $F.endLen)), $FONT.serif, ($lines -join '\N'))
   }
-  $hide = @(); foreach ($x in @($F.list)) { if ($x.n -eq 'lettermask' -or $x.n -eq 'bigword') { $hide += , @(([double]$x.s - 0.2), ([double]$x.e + 0.2)) } }
+  $hide = @(); foreach ($x in @($F.list)) { if ($x.n -eq 'lettermask' -or $x.n -eq 'bigword' -or $x.n -eq 'handwrite' -or $x.n -eq 'lowbattery') { $hide += , @(([double]$x.s - 0.2), ([double]$x.e + 0.2)) } }
   if ($F.endLen -gt 0) { $hide += , @(($total - 0.1), ($total + 99)) }
   if ($hide.Count) {
     $vis = @(); $at = 0.15; foreach ($h in @($hide | Sort-Object { $_[0] })) { if ($h[0] - $at -gt 0.7) { $vis += , @($at, $h[0]) }; if ($h[1] -gt $at) { $at = $h[1] } }
@@ -438,6 +490,25 @@ function FxAss($spec, $F, $path, $total, $maskPath, $backPath) {
   }
 }
 
+# HOOKS7_1: where the person stands across the finished video, as [seconds, pixels across] every quarter second, read
+# from the cut-out (cut-out frames are the picture's own frames, every 5th one) through the segments in the order they play
+function FxFollow($P, $F, $Sc, $fx0, $s, $e) {
+  $xs = @($F.xs); if ($xs.Count -lt 2 -or $F.mw -le 0 -or $F.mh -le 0) { return @() }
+  $L = New-Object System.Collections.Generic.List[int]; foreach ($sg in @($P.segs)) { for ($k = [int]$sg.A; $k -lt [int]$sg.B; $k++) { $L.Add($k) } }
+  $ord = $L  # the segments are already in the order they play (an opening sentence lifted to the front included)
+  $scl = [Math]::Max(1080 / $F.mw, 1920 / $F.mh); $W = $F.mw * $scl; $out = @(); $last = -1.0
+  for ($t = [double]$s; $t -le [double]$e + 0.001; $t += 0.25) {
+    $fi = [int][Math]::Floor($t * 30); if ($fi -ge $ord.Count) { $fi = $ord.Count - 1 }; if ($fi -lt 0) { continue }
+    $xi = [int][Math]::Floor($ord[$fi] / 5); $v = -1.0
+    for ($d = 0; $d -lt 12 -and $v -lt 0; $d++) { foreach ($j in @(($xi - $d), ($xi + $d))) { if ($v -lt 0 -and $j -ge 0 -and $j -lt $xs.Count -and [double]$xs[$j] -ge 0) { $v = [double]$xs[$j] } } }
+    if ($v -lt 0) { if ($last -ge 0) { $px = $last } else { continue } }
+    else { $xo = $v * $W - ($W - 1080) / 2; $px = ($xo - 540) * $Sc + 540 + $fx0 * 1080; $px = [Math]::Max(220, [Math]::Min(860, $px)) }
+    if ($last -ge 0) { $px = 0.6 * $px + 0.4 * $last }
+    $last = $px; $out += , @([Math]::Min($t, [double]$e), [Math]::Round($px))
+  }
+  return $out
+}
+
 function Render($spec, $dir, $bitK) {
   if (-not @($spec.keep).Count) { throw 'the job has no video parts' }
   SeekSpec $spec
@@ -449,9 +520,9 @@ function Render($spec, $dir, $bitK) {
   $F = PlanFx $spec $total
   # BEHIND_1: when a person is steady in the picture, colour, big word, wall and strip go BEHIND them
   $srcM = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { (Join-Path $dir 'src.bin') }
-  $bhNames = @('colourframe', 'bigword', 'wallfall', 'strip', 'colourcycle', 'reelscroll'); $bhN = @($F.list | Where-Object { $bhNames -contains $_.n }).Count
+  $bhNames = @('colourframe', 'bigword', 'wallfall', 'strip', 'colourcycle', 'reelscroll', 'wordsfollow'); $bhN = @($F.list | Where-Object { $bhNames -contains $_.n }).Count
   $hasMatte = $false; $matteFile = Join-Path $dir 'matte.mp4'; Remove-Item $matteFile -ErrorAction SilentlyContinue
-  if ($bhN -gt 0 -and [string]$spec.fx.behind -ne 'off' -and -not (Test-Path (Join-Path $dir 'voice.bin'))) {
+  if (($bhN -gt 0 -or $F.pull -gt 0) -and [string]$spec.fx.behind -ne 'off' -and -not (Test-Path (Join-Path $dir 'voice.bin'))) {
     $py = MattePy; $msc = Join-Path $root 'matte.py'
     if ($py -and (Test-Path $msc)) {
       try {
@@ -459,8 +530,11 @@ function Render($spec, $dir, $bitK) {
         $ErrorActionPreference = 'Continue'; $mr = & $py @ma 2>$null; $ErrorActionPreference = 'Stop'; $hasMatte = ($LASTEXITCODE -eq 0) -and (Test-Path $matteFile)
         if ($hasMatte) { try { $mj = ([string]($mr | Select-Object -Last 1)) | ConvertFrom-Json; $tp = [double]$mj.top; $cv = [double]$mj.cover
           $fs0 = 1.0; $fy0 = 0.0; if ($null -ne $spec.fill -and (Num $spec.fill.scale 1) -gt 1.01) { $fs0 = [Math]::Min(2.3, (Num $spec.fill.scale 1)); try { if ($null -ne $spec.fill.y) { $fy0 = [double]$spec.fill.y } } catch {} }
-          $F.top = [Math]::Max(0.02, [Math]::Min(0.7, ($tp - 0.5) * $fs0 + 0.5 + $fy0)); $F.big = ($cv * $fs0) -gt 0.42 } catch {} }
-        Say ('cut-out: ' + ([string]($mr | Select-Object -Last 1))) | Out-Null
+          $F.top = [Math]::Max(0.02, [Math]::Min(0.7, ($tp - 0.5) * $fs0 + 0.5 + $fy0)); $F.big = ($cv * $fs0) -gt 0.42
+          if ($null -ne $mj.xs) { $F.xs = @($mj.xs); $F.mw = [double]$mj.w; $F.mh = [double]$mj.h }
+          $fx0 = 0.0; try { if ($null -ne $spec.fill -and $null -ne $spec.fill.x -and (Num $spec.fill.scale 1) -gt 1.01) { $fx0 = [double]$spec.fill.x } } catch {}
+          foreach ($xi in @($F.list | Where-Object { $_.n -eq 'wordsfollow' })) { try { $fp = @(FxFollow $P $F $fs0 $fx0 $xi.s $xi.e); $xi | Add-Member -NotePropertyName path -NotePropertyValue $fp -Force; Say ('words that follow: ' + $fp.Count + ' points') | Out-Null } catch { Say ('words that follow skipped: ' + $_.Exception.Message + ' line ' + $_.InvocationInfo.ScriptLineNumber) | Out-Null } } } catch {} }
+        Say ('cut-out: ' + ([string]($mr | Select-Object -Last 1)).Substring(0, [Math]::Min(240, ([string]($mr | Select-Object -Last 1)).Length))) | Out-Null
       } catch { $hasMatte = $false; Say ('cut-out skipped: ' + $_.Exception.Message) | Out-Null }
       $ErrorActionPreference = 'Stop'
     }
@@ -509,7 +583,7 @@ function Render($spec, $dir, $bitK) {
     [void]$g.Append("[vc]scale=${fw}:${fh},crop=1080:1920:${x0}:${y0}[vf];")
     $cur = 'vf'
   }
-  if (@($P.zoom).Count -or @($F.punch).Count) {
+  if (@($P.zoom).Count -or @($F.punch).Count -or $F.pull -gt 0) {
     $z = if (@($P.zoom).Count) { (@($P.zoom | ForEach-Object { 'between(t,' + ([double]$_[0]).ToString('0.###', $ci) + ',' + ([double]$_[1] - 0.001).ToString('0.###', $ci) + ')' }) -join '+') } else { '0' }
     # FX_1 punch: a quick, deeper push-in on top of the gentle one
     $pz = if (@($F.punch).Count) { (@($F.punch | ForEach-Object { 'between(t,' + (& $fxN $_[0]) + ',' + (& $fxN ($_[1] - 0.001)) + ')*min(1,(t-' + (& $fxN $_[0]) + ')/' + (& $fxN $_[2]) + ')' }) -join '+') } else { '0' }
@@ -519,7 +593,9 @@ function Render($spec, $dir, $bitK) {
       if ($null -ne $spec.fx.focus -and @($spec.fx.focus).Count -ge 2) { $pfx = & $fxN ([Math]::Max(0, [Math]::Min(1, (Num $spec.fx.focus[0] 0.5)))); $pfy = & $fxN ([Math]::Max(0, [Math]::Min(1, (Num $spec.fx.focus[1] 0.3)))) }
       if ($null -ne $spec.fx.push) { $pd = & $fxN ([Math]::Max(0.15, [Math]::Min(0.6, (Num $spec.fx.push 0.26)))) }
     }
-    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})+${pd}*(${pz})))':h='2*trunc(960*(1+0.08*(${z})+${pd}*(${pz})))':eval=frame,crop=1080:1920:x='(2*trunc(540*(1+0.08*(${z})+${pd}*(${pz})))-1080)*${pfx}':y='(2*trunc(960*(1+0.08*(${z})+${pd}*(${pz})))-1920)*${pfy}'[vz];")
+    # HOOKS7_1 pull-back: the first 1.5 s start three times closer and ease back out
+    $pb = '0'; if ($F.pull -gt 0) { $pl = & $fxN $F.pull; $pb = "2*lt(t,$pl)*pow(1-t/$pl,2)"; if ($null -eq $spec.fx.focus) { $pfy = & $fxN ([Math]::Max(0.2, [Math]::Min(0.6, [double]$F.top + 0.08))); $x0p = @(@($F.xs) | Where-Object { [double]$_ -ge 0 } | Select-Object -First 1); if ($x0p.Count -and $F.mw -gt 0) { $sclP = [Math]::Max(1080 / $F.mw, 1920 / $F.mh); $Wp = $F.mw * $sclP; $pfx = & $fxN ([Math]::Max(0.08, [Math]::Min(0.92, ([double]$x0p[0] * $Wp - ($Wp - 1080) / 2) / 1080))) } } }
+    [void]$g.Append("[$cur]scale=w='2*trunc(540*(1+0.08*(${z})+${pd}*(${pz})+${pb}))':h='2*trunc(960*(1+0.08*(${z})+${pd}*(${pz})+${pb}))':eval=frame,crop=1080:1920:x='(2*trunc(540*(1+0.08*(${z})+${pd}*(${pz})+${pb}))-1080)*${pfx}':y='(2*trunc(960*(1+0.08*(${z})+${pd}*(${pz})+${pb}))-1920)*${pfy}'[vz];")
     $cur = 'vz'
   }
   $kIn = -1
@@ -590,7 +666,7 @@ function Render($spec, $dir, $bitK) {
       if ($x.n -eq 'colourframe') {
         [void]$g.Append($pa + "[${o}s]nullsink;color=c=0x$($F.color):s=1080x1920:r=30[${o}bg];[${o}bg][${o}pa]${pov}[${o}c];[${o}m][${o}c]overlay=${en}[$o];")
       }
-      elseif ($x.n -eq 'bigword' -and $backFile -and (Test-Path $backFile)) {
+      elseif (($x.n -eq 'bigword' -or $x.n -eq 'wordsfollow') -and $backFile -and (Test-Path $backFile)) {
         [void]$g.Append($pa + "[${o}s]ass=fxback.ass${fonts}[${o}sb];[${o}sb][${o}pa]overlay=shortest=1[${o}c];[${o}m][${o}c]overlay=${en}[$o];")
       }
       elseif ($x.n -eq 'wallfall' -and (Test-Path (Join-Path $dir 'wall.png')) -and (Get-Item (Join-Path $dir 'wall.png')).Length -gt 5000) {

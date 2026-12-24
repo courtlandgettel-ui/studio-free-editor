@@ -35,6 +35,7 @@ def main():
     good = 0
     cover = 0.0
     tops = []
+    xs = []  # HOOKS7_1: where the person is across the frame, every 5th frame (-1 = nobody)
     while True:
         buf = dec.stdout.read(size)
         if len(buf) < size:
@@ -55,6 +56,12 @@ def main():
         rows = np.nonzero((m > 0.5).mean(axis=1) > 0.08)[0]
         if len(rows):
             tops.append(rows[0] / h)
+        if frames % 5 == 1:
+            cols = (m > 0.5).mean(axis=0)
+            if 0.02 <= share <= 0.85 and cols.sum() > 0:
+                xs.append(round(float((cols * np.arange(w)).sum() / cols.sum()) / w, 3))
+            else:
+                xs.append(-1)
         # a tight edge: start the person a little further in and pull the edge in by one pixel, so no
         # light from the wall behind is carried onto the new background as a pale fringe round the hair
         hard = np.clip((m - 0.45) / 0.3, 0.0, 1.0)
@@ -67,7 +74,7 @@ def main():
     seg.close()
     steady = (good / frames) if frames else 0.0
     ok = frames >= 30 and steady >= 0.6
-    print(json.dumps({'frames': frames, 'personFrames': good, 'steady': round(steady, 3), 'cover': round(cover / max(1, frames), 3), 'top': round(float(np.median(tops)) if tops else 0.3, 3), 'w': w, 'h': h, 'ok': ok}))
+    print(json.dumps({'frames': frames, 'personFrames': good, 'steady': round(steady, 3), 'cover': round(cover / max(1, frames), 3), 'top': round(float(np.median(tops)) if tops else 0.3, 3), 'w': w, 'h': h, 'ok': ok, 'xs': xs, 'xstep': 5}))
     if not ok:
         if os.path.exists(tmp):
             os.remove(tmp)
