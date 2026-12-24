@@ -36,6 +36,8 @@ def main():
     cover = 0.0
     tops = []
     xs = []  # HOOKS7_1: where the person is across the frame, every 5th frame (-1 = nobody)
+    heads = []  # WORDBAND_1: top of the person every 5th frame (-1 = nobody)
+    bands = []  # WORDBAND_1: brightness of the background in 16 strips, every 5th frame
     while True:
         buf = dec.stdout.read(size)
         if len(buf) < size:
@@ -62,6 +64,15 @@ def main():
                 xs.append(round(float((cols * np.arange(w)).sum() / cols.sum()) / w, 3))
             else:
                 xs.append(-1)
+            heads.append(round(float(rows[0] / h), 3) if len(rows) and 0.02 <= share <= 0.85 else -1)
+            luma = rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114
+            bg = m <= 0.5
+            row = []
+            for b in range(16):
+                y0, y1 = b * h // 16, (b + 1) * h // 16
+                sel = bg[y0:y1]
+                row.append(float(luma[y0:y1][sel].mean()) if sel.any() else -1.0)
+            bands.append(row)
         # a tight edge: start the person a little further in and pull the edge in by one pixel, so no
         # light from the wall behind is carried onto the new background as a pale fringe round the hair
         hard = np.clip((m - 0.45) / 0.3, 0.0, 1.0)
@@ -74,7 +85,7 @@ def main():
     seg.close()
     steady = (good / frames) if frames else 0.0
     ok = frames >= 30 and steady >= 0.6
-    print(json.dumps({'frames': frames, 'personFrames': good, 'steady': round(steady, 3), 'cover': round(cover / max(1, frames), 3), 'top': round(float(np.median(tops)) if tops else 0.3, 3), 'w': w, 'h': h, 'ok': ok, 'xs': xs, 'xstep': 5}))
+    print(json.dumps({'frames': frames, 'personFrames': good, 'steady': round(steady, 3), 'cover': round(cover / max(1, frames), 3), 'top': round(float(np.median(tops)) if tops else 0.3, 3), 'w': w, 'h': h, 'ok': ok, 'xs': xs, 'xstep': 5, 'heads': heads, 'bandL': [round(float(np.median([r[b] for r in bands if r[b] >= 0] or [128])), 1) for b in range(16)], 'bandLo': [round(float(np.percentile([r[b] for r in bands if r[b] >= 0] or [128], 15)), 1) for b in range(16)], 'bandHi': [round(float(np.percentile([r[b] for r in bands if r[b] >= 0] or [128], 85)), 1) for b in range(16)]}))
     if not ok:
         if os.path.exists(tmp):
             os.remove(tmp)

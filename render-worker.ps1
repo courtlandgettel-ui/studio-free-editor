@@ -337,7 +337,7 @@ function GetSrc($src) {
 function FxHex($h, $d) { $x = ([string]$h).TrimStart('#'); if ($x -notmatch '^[0-9A-Fa-f]{6}$') { $x = $d }; return $x.ToUpper() }
 function FxWrap($t, $n) { $out = @(); $line = ''; foreach ($w in ((Clean $t) -split '\s+')) { if (-not $w) { continue }; if ($line -and ($line.Length + 1 + $w.Length) -gt $n) { $out += $line; $line = $w } else { $line = if ($line) { "$line $w" } else { $w } } }; if ($line) { $out += $line }; return $out }
 function PlanFx($spec, $total) {
-  $R = [pscustomobject]@{ list = @(); punch = @(); endLen = 0.0; color = 'A65A44'; accent = 'F7A8C4'; top = 0.3; big = $false; pull = 0.0; mw = 0.0; mh = 0.0; xs = @() }
+  $R = [pscustomobject]@{ list = @(); punch = @(); endLen = 0.0; color = 'A65A44'; accent = 'F7A8C4'; top = 0.3; big = $false; pull = 0.0; mw = 0.0; mh = 0.0; xs = @(); heads = @(); bandL = @(); bandLo = @(); bandHi = @(); fs0 = 1.0; fy0 = 0.0 }
   $fx = $spec.fx; if ($null -eq $fx -or $spec.voice) { return $R }
   $R.color = FxHex $fx.color 'A65A44'; $R.accent = FxHex $fx.accent 'F7A8C4'
   $names = @(); foreach ($n in @($fx.names)) { $n = ([string]$n).ToLower().Trim(); if ($n -and $names -notcontains $n) { $names += $n } }
@@ -444,15 +444,21 @@ function FxAss($spec, $F, $path, $total, $maskPath, $backPath) {
       # one line across, at head height: the head hides the middle of the words and the ends show either side
       $txt = ($ws -join ' '); $fs = [Math]::Min(330, [Math]::Floor(1010 / ([Math]::Max(4, $txt.Length) * 0.62)))
       $wy = [int][Math]::Max($fs * 0.5 + 60, [Math]::Min(1150, [double]$F.top * 1920 + $fs * 0.22))
-      $st = ('\an5\fn{0}\b1\fs{1}\bord0\shad5\4c&H00202020&\4a&H90&\c{2}' -f $FONT.box, $fs, $acc)
+      # WORDBAND_1: put the words in the clearest strip above the head when it fits, so the whole word reads; colour picked to stand out from what is behind it
+      $wb = WordBand $F $fs $txt.Length
+      if ($wb.above) { $fs = $wb.fs; $wy = $wb.y }
+      $wcol = WordColour $F $wy @($F.accent, $F.color)
+      $st = ('\an5\fn{0}\b1\fs{1}\bord{3}\3c{4}\shad4\4c&H00202020&\4a&HA0&\c{2}' -f $FONT.box, $fs, (AssColor $wcol.c), $(if ($wcol.edge) { 3 } else { 0 }), (AssColor $wcol.o))
+      Say ("words that follow: head top " + [string]$wb.ht + ", ") | Out-Null; Say ('words that follow: ' + $(if ($wb.above) { 'above the head' } else { 'behind the head' }) + ', size ' + $fs + ', colour ' + $wcol.c + ' (contrast ' + $wcol.r + ')') | Out-Null
+      $x | Add-Member -NotePropertyName half -NotePropertyValue ([Math]::Min(500, $txt.Length * $fs * 0.31 + 30)) -Force
       $fpath = @($x.path)
       if ($backPath -and $fpath.Count -ge 2) {
         for ($i = 0; $i -lt $fpath.Count - 1; $i++) {
           $a0 = $fpath[$i]; $a1 = $fpath[$i + 1]; $fad = $(if ($i -eq 0) { '\fad(200,0)' } elseif ($i -eq $fpath.Count - 2) { '\fad(0,200)' } else { '' })
-          $bk += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{{2}\move({3},{5},{4},{5}){6}}}{7}' -f (T $a0[0]), (T $a1[0]), $st, [int]$a0[1], [int]$a1[1], $wy, $fad, $txt)
+          $bk += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{{2}\move({3},{5},{4},{5}){6}}}{7}' -f (T $a0[0]), (T $a1[0]), $st, [int][Math]::Max($x.half + 20, [Math]::Min(1060 - $x.half, [double]$a0[1])), [int][Math]::Max($x.half + 20, [Math]::Min(1060 - $x.half, [double]$a1[1])), $wy, $fad, $txt)
         }
       } else {
-        $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{{2}\move(400,560,680,560)\fad(200,200)}}{3}' -f $s, $e, $st, $txt)
+        $ev += ('Dialogue: 6,{0},{1},Tit,,0,0,0,,{{{2}\move({4},{5},{6},{5})\fad(200,200)}}{3}' -f $s, $e, $st, $txt, [int][Math]::Max($x.half + 20, 400), $wy, [int][Math]::Min(1060 - $x.half, 680))
       }
     }
     elseif ($x.n -eq 'lettermask') {
@@ -492,6 +498,36 @@ function FxAss($spec, $F, $path, $total, $maskPath, $backPath) {
 
 # HOOKS7_1: where the person stands across the finished video, as [seconds, pixels across] every quarter second, read
 # from the cut-out (cut-out frames are the picture's own frames, every 5th one) through the segments in the order they play
+function WordBand($F, $fs, $n) {
+  # WORDBAND_1: the strip between the header and the top of the head, from the cut-out; the word goes there when it fits at a readable size
+  $hs = @(@($F.heads) | Where-Object { [double]$_ -ge 0 } | ForEach-Object { [double]$_ } | Sort-Object)
+  if ($hs.Count -lt 3) { return @{ above = $false; ht = -1 } }
+  $ht = $hs[[int][Math]::Floor($hs.Count * 0.25)]
+  $hy = (($ht - 0.5) * [double]$F.fs0 + 0.5 + [double]$F.fy0) * 1920
+  $top = 250; $room = $hy - 40 - $top
+  $f2 = [Math]::Min([double]$fs, $room / 0.8)
+  if ($f2 -lt 140) { return @{ above = $false; ht = [Math]::Round($ht, 3) } }
+  return @{ above = $true; ht = [Math]::Round($ht, 3); fs = [int][Math]::Floor($f2); y = [int]($top + $room / 2) }
+}
+
+function WordColour($F, $wy, $brand) {
+  # WORDBAND_1: pick the studio colour that stands out most from the background behind the word; fall back to near-black or white, with an outline
+  # the background behind the word changes as the camera moves: a colour must stand out from both its darker and its lighter moments
+  $Ls = @(128.0); $b = @($F.bandL)
+  if ($b.Count -eq 16) { $sy = (($wy / 1920 - 0.5 - [double]$F.fy0) / [Math]::Max(0.2, [double]$F.fs0)) + 0.5; $k = [int][Math]::Max(0, [Math]::Min(15, [Math]::Floor($sy * 16)))
+    $Ls = @([double]$b[$k]); if (@($F.bandLo).Count -eq 16) { $Ls = @([double]$F.bandLo[$k], [double]$b[$k], [double]$F.bandHi[$k]) } }
+  $lin = { param($c) $c = $c / 255.0; if ($c -le 0.03928) { $c / 12.92 } else { [Math]::Pow(($c + 0.055) / 1.055, 2.4) } }
+  $rel = { param($h) $h = ([string]$h).TrimStart('#'); if ($h -notmatch '^[0-9A-Fa-f]{6}$') { return 1.0 }; 0.2126 * (& $lin ([Convert]::ToInt32($h.Substring(0, 2), 16))) + 0.7152 * (& $lin ([Convert]::ToInt32($h.Substring(2, 2), 16))) + 0.0722 * (& $lin ([Convert]::ToInt32($h.Substring(4, 2), 16))) }
+  $Lb = & $lin $Ls[[int][Math]::Floor($Ls.Count / 2)]
+  $ratio = { param($h) $a = & $rel $h; $m = 99.0; foreach ($l in $Ls) { $q = & $lin $l; $hi = [Math]::Max($a, $q); $lo = [Math]::Min($a, $q); $m = [Math]::Min($m, ($hi + 0.05) / ($lo + 0.05)) }; $m }
+  $best = $null; $br = 0.0
+  foreach ($c in @($brand)) { if (-not $c) { continue }; $r = & $ratio $c; if ($r -gt $br) { $best = ([string]$c).TrimStart('#'); $br = $r } }
+  if ($br -ge 3.0) { return @{ c = $best; o = $(if ((& $rel $best) -gt 0.3) { '1A1A1A' } else { 'FFFFFF' }); edge = ($br -lt 4.5); r = [Math]::Round($br, 1) } }
+  $dark = '161210'; $rd = & $ratio $dark; $rw = & $ratio 'FFFFFF'
+  if ($rd -ge $rw) { return @{ c = $dark; o = 'FFFFFF'; edge = $true; r = [Math]::Round($rd, 1) } }
+  return @{ c = 'FFFFFF'; o = '1A1A1A'; edge = $true; r = [Math]::Round($rw, 1) }
+}
+
 function FxFollow($P, $F, $Sc, $fx0, $s, $e) {
   $xs = @($F.xs); if ($xs.Count -lt 2 -or $F.mw -le 0 -or $F.mh -le 0) { return @() }
   $L = New-Object System.Collections.Generic.List[int]; foreach ($sg in @($P.segs)) { for ($k = [int]$sg.A; $k -lt [int]$sg.B; $k++) { $L.Add($k) } }
@@ -531,7 +567,7 @@ function Render($spec, $dir, $bitK) {
         if ($hasMatte) { try { $mj = ([string]($mr | Select-Object -Last 1)) | ConvertFrom-Json; $tp = [double]$mj.top; $cv = [double]$mj.cover
           $fs0 = 1.0; $fy0 = 0.0; if ($null -ne $spec.fill -and (Num $spec.fill.scale 1) -gt 1.01) { $fs0 = [Math]::Min(2.3, (Num $spec.fill.scale 1)); try { if ($null -ne $spec.fill.y) { $fy0 = [double]$spec.fill.y } } catch {} }
           $F.top = [Math]::Max(0.02, [Math]::Min(0.7, ($tp - 0.5) * $fs0 + 0.5 + $fy0)); $F.big = ($cv * $fs0) -gt 0.42
-          if ($null -ne $mj.xs) { $F.xs = @($mj.xs); $F.mw = [double]$mj.w; $F.mh = [double]$mj.h }
+          if ($null -ne $mj.xs) { $F.xs = @($mj.xs); $F.mw = [double]$mj.w; $F.mh = [double]$mj.h }; if ($null -ne $mj.heads) { $F.heads = @($mj.heads) }; if ($null -ne $mj.bandL) { $F.bandL = @($mj.bandL) }; if ($null -ne $mj.bandLo) { $F.bandLo = @($mj.bandLo); $F.bandHi = @($mj.bandHi) }; $F.fs0 = $fs0; $F.fy0 = $fy0
           $fx0 = 0.0; try { if ($null -ne $spec.fill -and $null -ne $spec.fill.x -and (Num $spec.fill.scale 1) -gt 1.01) { $fx0 = [double]$spec.fill.x } } catch {}
           foreach ($xi in @($F.list | Where-Object { $_.n -eq 'wordsfollow' })) { try { $fp = @(FxFollow $P $F $fs0 $fx0 $xi.s $xi.e); $xi | Add-Member -NotePropertyName path -NotePropertyValue $fp -Force; Say ('words that follow: ' + $fp.Count + ' points') | Out-Null } catch { Say ('words that follow skipped: ' + $_.Exception.Message + ' line ' + $_.InvocationInfo.ScriptLineNumber) | Out-Null } } } catch {} }
         Say ('cut-out: ' + ([string]($mr | Select-Object -Last 1)).Substring(0, [Math]::Min(240, ([string]($mr | Select-Object -Last 1)).Length))) | Out-Null
