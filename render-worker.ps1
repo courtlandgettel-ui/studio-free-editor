@@ -241,6 +241,13 @@ function MakeAss($spec, $path, $total, $P) {
   if ($capOutline) { [void]$sb.AppendLine(('Style: Cap,' + $capFont + ',{0},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,1,0,0,100,100,0,0,1,7,2,2,60,60,{1},1' -f [Math]::Round(78 * $capScale), $capV)) }
   else { [void]$sb.AppendLine(('Style: Cap,' + $boxFont + ',{0},&H00FFFFFF,&H00FFFFFF,&H50000000,&H50000000,0,0,0,0,100,100,0,0,3,14,0,2,70,70,{1},1' -f [Math]::Round(60 * $capScale), $capV)) }
   [void]$sb.AppendLine('Style: Tit,' + $FONT.cap + ',62,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,8,0,8,50,50,140,1')
+  # SERIES_1: a numbered mini series. A neutral box in the studio's colour opens each part with the series name and
+  # "PART 2 OF 5", and closes it with what comes next. Both sit over the picture, so the length never changes.
+  $se = $spec.series
+  if ($null -ne $se -and (Clean $se.name)) {
+    $seInk = AssColor $(if ($se.color) { $se.color } else { '#B08D3C' }); $seBox = AssColor $(if ($se.bg) { $se.bg } else { '#F4EFE6' })
+    [void]$sb.AppendLine('Style: Ser,' + $FONT.serif + ',64,' + $seInk + ',' + $seInk + ',' + $seBox + ',' + $seBox + ',1,0,0,0,100,100,2,0,3,26,0,5,90,90,0,1')
+  }
   foreach ($l in @('', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text')) { [void]$sb.AppendLine($l) }
   $head = (Clean $spec.head).ToUpper()
   if ($head) {
@@ -258,6 +265,14 @@ function MakeAss($spec, $path, $total, $P) {
     if ($head -and [string]$t.pos -eq 'top') { continue }
     $an = if ([string]$t.pos -eq 'center') { '\an5' } else { '' }
     [void]$sb.AppendLine(('Dialogue: 2,{0},{1},Tit,,0,0,0,,{{\fad(200,200){2}}}{3}' -f (T $s), (T $e), $an, $txt.ToUpper()))
+  }
+  if ($null -ne $se -and (Clean $se.name)) {
+    $sName = (Clean $se.name).ToUpper(); $sPart = [int](Num $se.part 1); $sOf = [int](Num $se.of 1)
+    $sFs = [Math]::Max(40, [Math]::Min(64, [Math]::Floor(900 / ([Math]::Max(8, $sName.Length) * 0.62))))
+    $oEnd = [Math]::Min(2.6, [Math]::Max(1.2, $total - 0.4))
+    [void]$sb.AppendLine(('Dialogue: 6,{0},{1},Ser,,0,0,0,,{{\an5\pos(540,820)\fad(250,300)\fs{2}}}{3}\N{{\fs40\fsp6}}PART {4} OF {5}' -f (T 0.1), (T $oEnd), $sFs, $sName, $sPart, $sOf))
+    $nx = (Clean $se.next).ToUpper()
+    if ($nx -and $total -ge 6) { [void]$sb.AppendLine(('Dialogue: 6,{0},{1},Ser,,0,0,0,,{{\an5\pos(540,820)\fad(300,200)\fs50}}{2}' -f (T ($total - 2.4)), (T ($total + 0.2)), $nx)) }
   }
   $hi = AssColor $(if ($look.capColor) { $look.capColor } else { '#FFE14D' })
   $hiTag = '{\1c' + $hi.Replace('&H00', '&H') + '&}'
