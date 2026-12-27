@@ -3,7 +3,7 @@
 # into that studio's Drive video folder through the upload link the studio hands over, and
 # reports back. Costs nothing to run. Studios and their worker keys are in studios.json
 # beside this file. Run:  powershell -ExecutionPolicy Bypass -File render-worker.ps1
-param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet, [switch]$ToolsOnly, [string]$FoundTest = "", [string]$FoundShare = "", [switch]$FoundLoop)
+param([int]$MaxJobs = 10, [string]$SpecFile = "", [switch]$Quiet, [switch]$ToolsOnly, [string]$FoundTest = "", [string]$FoundShare = "", [switch]$FoundLoop, [string]$PlayTest = "")
 $ErrorActionPreference = 'Stop'
 # G_1: the studios answer in UTF-8; without this, accented letters (Spanish captions) arrive broken
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -1053,6 +1053,46 @@ function FoundPass($spec, $dir, $total) {
   Say ('  get found: ' + $(if ($share) { 'share line' } else { '' }) + $(if ($share -and $loop) { ' + ' } else { '' }) + $(if ($loop) { 'loop ending' } else { '' }))
   return $total
 }
+# PLAY_1 (2026-12-27): a preview copy any browser can play, for an owner video a desktop browser cannot draw
+# (HEVC, 10-bit or HDR, as iPhones film). Display only: the copy is small (720 across), upright, 8-bit H.264 with
+# its colours brought down from HDR so it is not washed out or green. The original is never touched and stays
+# what every edit is cut from. A video a browser can already play gets no copy at all.
+function PlayInfo($f) {
+  $j = (& ffprobe -v error -select_streams v:0 -show_entries 'stream=codec_name,profile,pix_fmt,color_transfer:format=duration' -of json $f 2>$null | Out-String) | ConvertFrom-Json
+  $s = @($j.streams)[0]; if (-not $s) { throw 'the video has no picture' }
+  $why = @(); if ([string]$s.codec_name -ne 'h264') { $why += [string]$s.codec_name }
+  if (([string]$s.pix_fmt) -match '10|12' -or ([string]$s.profile) -match '10') { $why += '10-bit' }
+  $hdr = @('arib-std-b67', 'smpte2084') -contains [string]$s.color_transfer; if ($hdr) { $why += 'HDR' }
+  $len = 0.0; [void][double]::TryParse([string]$j.format.duration, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$len)
+  return @{ ok = ($why.Count -eq 0); why = ($why -join ', '); hdr = $hdr; len = $len }
+}
+function RenderPlay($srcFile, $dir) {
+  $info = PlayInfo $srcFile
+  if ($info.ok) { return @{ plays = $true; len = $info.len; why = '' } }
+  $out = Join-Path $dir 'play.mp4'; $fit = "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'"
+  $tone = 'zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,'
+  $enc = @('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', $out)
+  $err = ''
+  if ($info.hdr) { $err = (& ffmpeg -y -v error -i $srcFile -vf ($tone + $fit) @enc 2>&1 | Out-String) }
+  if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 20000) {
+    if ($info.hdr) { Say ('  no tone mapping on this machine, plain colours instead: ' + (($err -replace '\s+', ' ').Trim())) }
+    $err = (& ffmpeg -y -v error -i $srcFile -vf ($fit + ',format=yuv420p') @enc 2>&1 | Out-String)
+  }
+  if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 20000) { throw ('the preview copy would not come out: ' + (($err -replace '\s+', ' ').Trim())) }
+  $o = PlayInfo $out
+  if (-not $o.ok) { throw ('the preview copy is still not playable: ' + $o.why) }
+  if ([Math]::Abs($o.len - $info.len) -gt 1.0) { throw ("the preview copy is {0:0.0} s, the original {1:0.0} s" -f $o.len, $info.len) }
+  return @{ plays = $false; len = $o.len; why = $info.why; out = $out }
+}
+if ($PlayTest) {
+  # test on this machine only: make the preview copy of one local video, contact no studio
+  $dir = Join-Path $work 'play-test'; if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }; New-Item -ItemType Directory -Force $dir | Out-Null
+  $r = RenderPlay $PlayTest $dir
+  if ($r.plays) { Say ("play test: already plays in any browser ({0:0.0} s), no copy made" -f $r.len); return }
+  Copy-Item $r.out (Join-Path $root 'play-test-out.mp4') -Force
+  Say ("play test: copy made ({0}), {1:0.0} s, {2:0.0} MB" -f $r.why, $r.len, ((Get-Item (Join-Path $root 'play-test-out.mp4')).Length / 1MB))
+  return
+}
 if ($FoundTest) {
   # test on this machine only: lay the share line and loop ending over one finished video, contact no studio
   $dir = Join-Path $work 'found-test'
@@ -1114,7 +1154,7 @@ if ($SpecFile) {
 $jobsDone = 0
 foreach ($st in $studios) {
   while ($jobsDone -lt $MaxJobs) {
-    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet', 'cards') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
+    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet', 'cards', 'play') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
     if (-not $n.ok) { Say "$($st.name): refused ($($n.why))"; break }
     if (-not $n.job) { if (-not $Quiet) { Say "$($st.name): nothing waiting" }; break }
     $spec = $n.spec; $dir = Join-Path $work $n.job
@@ -1127,6 +1167,20 @@ foreach ($st in $studios) {
       $isSheet = [bool]($spec.PSObject.Properties['sheet'] -and $spec.sheet)
       $isCards = [bool]($spec.PSObject.Properties['cards'] -and $spec.cards)
       if ($isCards) { $isStill = $true }
+      if ($spec.PSObject.Properties['play'] -and $spec.play) {
+        $r = RenderPlay (GetSrc $spec.src) $dir
+        if ($r.plays) {
+          $d = Api $st @{ k = $st.key; do = 'done'; job = $n.job; plays = $true; secs = $r.len }
+          Say ("  preview check: plays in any browser already, no copy needed, kept: {0}" -f $d.ok)
+        } else {
+          $up = & $curl -s --max-time 900 -X PUT -H 'Content-Type: video/mp4' -T $r.out $n.upload
+          $fileId = (($up -join '') | ConvertFrom-Json).id
+          if (-not $fileId) { throw ('the upload did not finish: ' + (($up -join '') -replace '\s+', ' ')) }
+          $d = Api $st @{ k = $st.key; do = 'done'; job = $n.job; file = $fileId; secs = $r.len }
+          Say ("  preview copy done ({0}): {1:0.0} s, {2:0.0} MB, file {3}, kept: {4}" -f $r.why, $r.len, ((Get-Item $r.out).Length / 1MB), $fileId, $d.ok)
+        }
+        Remove-Item $dir -Recurse -Force; $jobsDone++; continue
+      }
       if ($isSheet) {
         $slen = RenderSheet $spec $dir; $sheet = Join-Path $dir 'sheet.jpg'
         $up = & $curl -s --max-time 300 -X PUT -H 'Content-Type: image/jpeg' -T $sheet $n.upload
