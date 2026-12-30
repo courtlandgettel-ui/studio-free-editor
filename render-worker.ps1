@@ -1106,6 +1106,156 @@ if ($FoundTest) {
   Say ("found test done: {0:0.0} s in, file {1:0.0} MB" -f $len, ((Get-Item (Join-Path $root 'found-test-out.mp4')).Length / 1MB))
   return
 }
+# FILM_1 (2026-12-30): a short film from many photos and videos, in the order the owner chose. The studio sends
+# film = { title, sub, color, ink, cream, items[{k: v|p|slot, role, url, start, len, sound, words[[s,e,w]]}], end{logo{b64,type}, name, lines[]} }.
+# Each piece becomes one 1080x1920 stretch (videos trimmed, HDR toned when the machine can, photos with a gentle push-in,
+# wide photos framed whole in her colour); talking clips keep their sound and get captions from the words the studio kept;
+# then her logo and closing line. Labels, title and captions are drawn once over the whole film.
+function FilmGet($u, $out) {
+  if ($SpecFile -and ([string]$u) -notmatch '^https?:' -and (Test-Path -LiteralPath ([string]$u))) { Copy-Item -LiteralPath ([string]$u) $out -Force; return }
+  & $curl -s -L --max-time 1200 -o $out (DriveUrl $u)
+}
+function FilmProbe($f) {
+  $o = @{ w = 0; h = 0; tr = ''; len = 0.0; audio = $false; rot = 0 }
+  $v = (& ffprobe -v error -select_streams v:0 -show_entries stream=width,height,color_transfer:stream_side_data=rotation -of default=nw=1 $f 2>$null) -join "`n"
+  $m = [regex]::Match($v, 'width=(\d+)'); if ($m.Success) { $o.w = [int]$m.Groups[1].Value }
+  $m = [regex]::Match($v, 'height=(\d+)'); if ($m.Success) { $o.h = [int]$m.Groups[1].Value }
+  $m = [regex]::Match($v, 'color_transfer=(\S+)'); if ($m.Success) { $o.tr = $m.Groups[1].Value }
+  $m = [regex]::Match($v, 'rotation=(-?\d+)'); if ($m.Success) { $o.rot = [int]$m.Groups[1].Value }
+  if ([Math]::Abs($o.rot) -eq 90 -or [Math]::Abs($o.rot) -eq 270) { $t = $o.w; $o.w = $o.h; $o.h = $t }
+  $d = [string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $f 2>$null | Select-Object -First 1); $x = 0.0
+  if ([double]::TryParse($d, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$x)) { $o.len = $x }
+  $a = (& ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 $f 2>$null) -join ''; $o.audio = [bool]($a.Trim())
+  return $o
+}
+# a phone photo's turn flag (EXIF orientation): ffmpeg does not turn still pictures by it, so the film reads it here
+function FilmOrient($f) {
+  try {
+    $fs = [IO.File]::OpenRead($f); $b = New-Object byte[] 131072; $n = $fs.Read($b, 0, $b.Length); $fs.Close()
+    if ($n -lt 12 -or $b[0] -ne 0xFF -or $b[1] -ne 0xD8) { return 1 }
+    for ($i = 2; $i -lt $n - 12; $i++) {
+      if ($b[$i] -eq 0x45 -and $b[$i + 1] -eq 0x78 -and $b[$i + 2] -eq 0x69 -and $b[$i + 3] -eq 0x66 -and $b[$i + 4] -eq 0 -and $b[$i + 5] -eq 0) {
+        $t = $i + 6; $le = ($b[$t] -eq 0x49)
+        $u16 = { param($o) if ($le) { [int]$b[$o] + 256 * [int]$b[$o + 1] } else { 256 * [int]$b[$o] + [int]$b[$o + 1] } }
+        $u32 = { param($o) if ($le) { [int64]$b[$o] + 256 * [int64]$b[$o + 1] + 65536 * [int64]$b[$o + 2] + 16777216 * [int64]$b[$o + 3] } else { 16777216 * [int64]$b[$o] + 65536 * [int64]$b[$o + 1] + 256 * [int64]$b[$o + 2] + [int64]$b[$o + 3] } }
+        $ifd = $t + [int](& $u32 ($t + 4)); if ($ifd + 2 -ge $n) { return 1 }
+        $cnt = & $u16 $ifd
+        for ($k = 0; $k -lt $cnt; $k++) { $e = $ifd + 2 + 12 * $k; if ($e + 12 -ge $n) { break }; if ((& $u16 $e) -eq 0x0112) { $v = & $u16 ($e + 8); if ($v -ge 1 -and $v -le 8) { return $v }; return 1 } }
+        return 1
+      }
+    }
+  } catch {}
+  return 1
+}
+function FilmHex($h, $d) { $x = ([string]$h).TrimStart('#'); if ($x -notmatch '^[0-9A-Fa-f]{6}$') { $x = $d }; return $x.ToUpper() }
+function FilmAssC($hex, $alpha) { $h = FilmHex $hex 'FFFFFF'; return ('&H' + $alpha + $h.Substring(4, 2) + $h.Substring(2, 2) + $h.Substring(0, 2)).ToUpper() }
+function FilmEsc($t) { return ((Clean $t) -replace '\r?\n', '\N') }
+function RenderFilm($spec, $dir) {
+  $F = $spec.film; $W = 1080; $H = 1920; $FPS = 30
+  $gold = FilmHex $F.color 'D8B878'; $ink = FilmHex $F.ink '111111'; $cream = FilmHex $F.cream 'FAF4E8'
+  $hasZ = [bool](((& ffmpeg -hide_banner -filters 2>$null) -join "`n") -match '\szscale\s')
+  $ci = [Globalization.CultureInfo]::InvariantCulture
+  $segs = @(); $tl = @(); $t = 0.0; $i = 0
+  foreach ($it in @($F.items)) {
+    $seg = Join-Path $dir ("seg{0:D2}.mp4" -f $i); $len = [Math]::Max(0.8, (Num $it.len 2.0)); $role = [string]$it.role
+    $aIn = @('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'); $aMap = '1:a'
+    if ([string]$it.k -eq 'slot') {
+      & ffmpeg -y -v error -f lavfi -i ("color=c=0x{0}:s={1}x{2}:r={3}" -f $ink, $W, $H, $FPS) @aIn -t $len -map 0:v -map $aMap -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -ar 48000 -ac 2 $seg 2>&1 | Out-Null
+    } else {
+      $src = Join-Path $dir ("in{0:D2}.bin" -f $i); FilmGet $it.url $src
+      if (-not (Test-Path $src) -or (Get-Item $src).Length -lt 2000) { throw ("piece {0} would not download" -f ($i + 1)) }
+      $p = FilmProbe $src
+      $turn = ''
+      if ([string]$it.k -eq 'p') { $o = FilmOrient $src; if ($o -eq 6) { $turn = 'transpose=1,' } elseif ($o -eq 8) { $turn = 'transpose=2,' } elseif ($o -eq 3) { $turn = 'hflip,vflip,' }; if ($o -eq 6 -or $o -eq 8) { $tw = $p.w; $p.w = $p.h; $p.h = $tw } }
+      if ([string]$it.k -eq 'v') {
+        $st = [Math]::Max(0, [double](Num $it.start 0)); if ($p.len -gt 0 -and $st -ge $p.len - 0.5) { $st = 0 }
+        if ($p.len -gt 0) { $len = [Math]::Min($len, $p.len - $st - 0.05) }
+        $tone = ''; if ($hasZ -and $p.tr -match 'smpte2084|arib-std-b67') { $tone = 'zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,' }
+        $vf = "${tone}scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${FPS},setsar=1,format=yuv420p"
+        if ($it.sound -and $p.audio) { $aIn = @(); $aMap = '0:a:0' }
+        $ss = $st.ToString('0.###', $ci); $ll = $len.ToString('0.###', $ci)
+        & ffmpeg -y -v error -ss $ss -t $ll -i $src @aIn -t $ll -vf $vf -map 0:v:0 -map $aMap -af 'aresample=48000,aformat=channel_layouts=stereo' -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -ar 48000 -ac 2 $seg 2>&1 | Out-Null
+      } else {
+        $n = [int][Math]::Round($len * $FPS); $BW = [int]($W * 1.2); $BH = [int]($H * 1.2)
+        # framed whole in her colour: a small picture (it would blur if blown up) or a wide After picture (the whole look shows);
+        # every other picture fills the screen
+        $wide = ($p.w -gt 0 -and $p.w -gt $p.h * 1.05 -and ($role -eq 'after' -or [Math]::Max($p.w, $p.h) -lt 1300))
+        if ($p.w -gt 0 -and [Math]::Max($p.w, $p.h) -lt 900) { $wide = $true }
+        $last = ($role -eq 'after' -and $i -eq @($F.items).Count - 1)
+        $z1 = if ($role -eq 'after' -and -not $wide) { 1.10 } else { 1.08 }
+        if ($wide) {
+          $fw = [int]([Math]::Floor($BW * 0.84 / 2) * 2); $fh = [int]([Math]::Floor($fw * $p.h / [Math]::Max(1, $p.w) / 2) * 2); $fx = [int](($BW - $fw) / 2); $fy = [int](($BH - $fh) / 2 - 48)
+          $fc = "color=c=0x${ink}:s=${BW}x${BH}[bg];[0:v]${turn}scale=${fw}:${fh},setsar=1[fg];[bg][fg]overlay=${fx}:${fy},drawbox=x=$($fx - 10):y=$($fy - 10):w=$($fw + 20):h=$($fh + 20):color=0x${gold}:t=4[c]"
+        } else {
+          $fc = "[0:v]${turn}scale=${BW}:${BH}:force_original_aspect_ratio=increase,crop=${BW}:${BH},setsar=1[c]"
+        }
+        $zp = "zoompan=z='1+(" + ($z1 - 1).ToString('0.###', $ci) + ")*on/$n':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${n}:s=${W}x${H}:fps=${FPS}"
+        $fc += ";[c]${zp},format=yuv420p[v]"
+        & ffmpeg -y -v error -noautorotate -i $src @aIn -filter_complex $fc -map '[v]' -map $aMap -frames:v $n -t ($len.ToString('0.###', $ci)) -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -ar 48000 -ac 2 $seg 2>&1 | Out-Null
+      }
+    }
+    if (-not (Test-Path $seg) -or (Get-Item $seg).Length -lt 1000) { throw ("piece {0} could not be made" -f ($i + 1)) }
+    $sl = (FilmProbe $seg).len; if ($sl -le 0) { $sl = $len }
+    $tl += [pscustomobject]@{ s = $t; e = $t + $sl; role = $role; k = [string]$it.k; words = @($it.words) }
+    $segs += $seg; $t += $sl; $i++
+  }
+  # the end card: her logo on ink, the closing line drawn with the captions below
+  $endLen = 3.0; $endSeg = Join-Path $dir 'seg99.mp4'; $logo = $null
+  if ($F.end -and $F.end.logo -and $F.end.logo.b64) { $logo = Join-Path $dir 'logo.img'; [IO.File]::WriteAllBytes($logo, [Convert]::FromBase64String([string]$F.end.logo.b64)) }
+  if ($logo) { & ffmpeg -y -v error -f lavfi -i ("color=c=0x{0}:s={1}x{2}:r={3}" -f $ink, $W, $H, $FPS) -i $logo -f lavfi -i 'anullsrc=r=48000:cl=stereo' -filter_complex "[1:v]scale=900:-2[lg];[0:v][lg]overlay=(W-w)/2:820-h/2,format=yuv420p[v]" -map '[v]' -map 2:a -t $endLen -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -ar 48000 -ac 2 $endSeg 2>&1 | Out-Null }
+  else { & ffmpeg -y -v error -f lavfi -i ("color=c=0x{0}:s={1}x{2}:r={3}" -f $ink, $W, $H, $FPS) -f lavfi -i 'anullsrc=r=48000:cl=stereo' -map 0:v -map 1:a -t $endLen -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -ar 48000 -ac 2 $endSeg 2>&1 | Out-Null }
+  $endAt = $t; $segs += $endSeg; $t += $endLen
+  $lst = Join-Path $dir 'film-list.txt'; [IO.File]::WriteAllText($lst, (($segs | ForEach-Object { "file '" + ($_ -replace '\\', '/') + "'" }) -join "`n"), $utf8)
+  $joined = Join-Path $dir 'joined.mp4'
+  & ffmpeg -y -v error -f concat -safe 0 -i $lst -c copy $joined 2>&1 | Out-Null
+  if (-not (Test-Path $joined)) { throw 'the pieces would not join' }
+  # one subtitle file for the whole film: title, labels, captions, the slot card and the end card
+  $serif = $FONT.serif; $ib = FilmAssC $ink '38'; $ic = FilmAssC $ink '50'
+  $L = @('[Script Info]', 'ScriptType: v4.00+', "PlayResX: $W", "PlayResY: $H", 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '', '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    ('Style: Tag,' + $serif + ',80,' + (FilmAssC $gold '00') + ',' + (FilmAssC $gold '00') + ',' + $ib + ',' + $ib + ',1,0,0,0,100,100,2,0,3,22,0,8,60,60,250,1'),
+    ('Style: Sub,' + $serif + ',54,' + (FilmAssC $gold '00') + ',' + (FilmAssC $gold '00') + ',' + $ib + ',' + $ib + ',0,0,0,0,100,100,1,0,3,14,0,8,60,60,372,1'),
+    ('Style: Cap,' + $serif + ',60,' + (FilmAssC $cream '00') + ',' + (FilmAssC $cream '00') + ',' + $ic + ',' + $ic + ',0,1,0,0,100,100,0,0,3,20,0,2,90,90,430,1'),
+    ('Style: Card,' + $serif + ',84,' + (FilmAssC $gold '00') + ',' + (FilmAssC $gold '00') + ',&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,80,80,0,1'),
+    ('Style: Small,' + $serif + ',48,' + (FilmAssC $gold '00') + ',' + (FilmAssC $gold '00') + ',&H00000000,&H00000000,0,1,0,0,100,100,0,0,1,0,0,5,80,80,0,1'),
+    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text')
+  $ev = New-Object System.Collections.Generic.List[string]
+  $D = { param($s, $e, $st, $txt) $ev.Add(('Dialogue: 0,{0},{1},{2},,0,0,0,,{3}' -f (T $s), (T $e), $st, $txt)) }
+  $NAME0 = @{ before = 1; during = 1; after = 1 }
+  $title = (FilmEsc $F.title).ToUpper(); $sub = FilmEsc $F.sub; $tEnd = 2.6; if ($tl.Count -and $NAME0.ContainsKey($tl[0].role)) { $tEnd = [Math]::Min(2.2, ($tl[0].e - $tl[0].s) * 0.55) } elseif ($tl.Count) { $tEnd = [Math]::Min(2.6, $tl[0].e) }
+  if ($title) { & $D 0 $tEnd 'Tag' $title; if ($sub) { & $D 0 $tEnd 'Sub' $sub } }
+  # Before / During / After over each run of pieces with the same label (talking clips and slots carry none)
+  $NAME = @{ before = 'BEFORE'; during = 'DURING'; after = 'AFTER' }; $k = 0
+  while ($k -lt $tl.Count) {
+    $r = $tl[$k].role; $j = $k; while ($j + 1 -lt $tl.Count -and $tl[$j + 1].role -eq $r) { $j++ }
+    if ($NAME.ContainsKey($r)) { $s0 = $tl[$k].s; if ($k -eq 0 -and $title) { $s0 = $tEnd }; if ($tl[$j].e - $s0 -gt 0.4) { & $D $s0 $tl[$j].e 'Tag' $NAME[$r] } }
+    $k = $j + 1
+  }
+  # captions: her own words, a short line at a time, filler words left out
+  foreach ($x in $tl) {
+    if ($x.k -eq 'slot') { & $D $x.s $x.e 'Card' '{\pos(540,880)}Your clip goes here'; & $D $x.s $x.e 'Small' '{\pos(540,1040)}first cut: add it, then make the film again'; continue }
+    $ws = @(); foreach ($w in $x.words) { if ($null -ne $w -and @($w).Count -ge 3) { $tx = [string]$w[2]; if ($tx -match '^(?i)(um+|uh+|erm|hmm+)[,.]?$') { continue }; $ws += [pscustomobject]@{ s = [double]$w[0]; e = [double]$w[1]; w = $tx } } }
+    $grp = @(); $cur = @()
+    foreach ($w in $ws) { $cur += $w; if ($cur.Count -ge 8 -or ($w.w -match '[.?!]$' -and $cur.Count -ge 2) -or ($w.w -match ',$' -and $cur.Count -ge 4)) { $grp += , @($cur); $cur = @() } }
+    if ($cur.Count) { if ($grp.Count -and $cur.Count -le 2 -and @($grp[-1]).Count + $cur.Count -le 10) { $grp[-1] = @($grp[-1]) + $cur } else { $grp += , @($cur) } }
+    for ($g = 0; $g -lt $grp.Count; $g++) {
+      $a = $grp[$g]; $gs = $x.s + $a[0].s; $ge = $x.s + $a[-1].e + 0.15
+      if ($g + 1 -lt $grp.Count) { $nx = $x.s + $grp[$g + 1][0].s; if ($nx - $ge -lt 0.5) { $ge = $nx - 0.02 } }
+      $ge = [Math]::Min($ge, $x.e); $txt = (FilmEsc (($a | ForEach-Object { $_.w }) -join ' ')); $newS = ($g -eq 0 -or ([string]$grp[$g - 1][-1].w) -match '[.?!]$'); if ($txt -and $newS) { $txt = $txt.Substring(0, 1).ToUpper() + $txt.Substring(1) }
+      if ($ge - $gs -gt 0.2 -and $txt) { & $D $gs $ge 'Cap' $txt }
+    }
+  }
+  $lines = @($F.end.lines | Where-Object { $_ }); $yy = if ($logo) { 1180 } else { 860 }
+  if (-not $logo -and $F.end.name) { & $D $endAt $t 'Card' ('{\pos(540,760)}' + (FilmEsc $F.end.name)) }
+  foreach ($ln in $lines) { & $D $endAt $t 'Card' ('{\pos(540,' + $yy + ')}' + (FilmEsc $ln)); $yy += 120 }
+  $assPath = Join-Path $dir 'film.ass'; [IO.File]::WriteAllText($assPath, (($L + $ev) -join "`n") + "`n", $utf8)
+  $fonts = $(if ($isWin) { ":fontsdir='C\:/Windows/Fonts'" } else { '' })
+  $out = Join-Path $dir 'out.mp4'; Push-Location $dir
+  try { & ffmpeg -y -v error -i 'joined.mp4' -vf ("ass=film.ass" + $fonts) -af 'highpass=f=80,loudnorm=I=-15:TP=-1.5:LRA=9' -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p -c:a aac -b:a 160k -ar 48000 -movflags +faststart 'out.mp4' 2>&1 | Out-Null }
+  finally { Pop-Location }
+  if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 100000) { throw 'the film would not finish' }
+  return $t
+}
 if ($ToolsOnly) { Tools; return }
 if ($SpecFile) {
   # test on this machine only: render one job from a saved spec, contact no studio
@@ -1113,6 +1263,13 @@ if ($SpecFile) {
   $dir = Join-Path $work 'spec-test'
   if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
   New-Item -ItemType Directory -Force $dir | Out-Null
+  if ($spec.PSObject.Properties['film'] -and $spec.film) {
+    $total = RenderFilm $spec $dir
+    Copy-Item (Join-Path $dir 'out.mp4') (Join-Path $root 'spec-test-out.mp4') -Force
+    Copy-Item (Join-Path $dir 'film.ass') (Join-Path $root 'spec-test.ass') -Force
+    Say ("film test done: {0:0.0} s, file {1:0.0} MB" -f $total, ((Get-Item (Join-Path $root 'spec-test-out.mp4')).Length / 1MB))
+    return
+  }
   if ($spec.PSObject.Properties['reveal'] -and $spec.reveal) {
     if ($spec.music -and $spec.music.src -and (Test-Path -LiteralPath ([string]$spec.music.src))) { Copy-Item -LiteralPath ([string]$spec.music.src) (Join-Path $dir 'music.mp3') }
     $total = RenderReveal $spec $dir
@@ -1154,7 +1311,7 @@ if ($SpecFile) {
 $jobsDone = 0
 foreach ($st in $studios) {
   while ($jobsDone -lt $MaxJobs) {
-    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet', 'cards', 'play') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
+    try { $n = Api $st @{ k = $st.key; do = 'next'; can = @('sheet', 'cards', 'play', 'film') } } catch { Say "$($st.name): $($_.Exception.Message)"; break }
     if (-not $n.ok) { Say "$($st.name): refused ($($n.why))"; break }
     if (-not $n.job) { if (-not $Quiet) { Say "$($st.name): nothing waiting" }; break }
     $spec = $n.spec; $dir = Join-Path $work $n.job
@@ -1167,6 +1324,7 @@ foreach ($st in $studios) {
       $isSheet = [bool]($spec.PSObject.Properties['sheet'] -and $spec.sheet)
       $isCards = [bool]($spec.PSObject.Properties['cards'] -and $spec.cards)
       if ($isCards) { $isStill = $true }
+      $isFilm = [bool]($spec.PSObject.Properties['film'] -and $spec.film)
       if ($spec.PSObject.Properties['play'] -and $spec.play) {
         $r = RenderPlay (GetSrc $spec.src) $dir
         if ($r.plays) {
@@ -1190,7 +1348,9 @@ foreach ($st in $studios) {
         Say ("  frame sheet done: {0:0.0} s video, {1:0} KB, file {2}, kept: {3}" -f $slen, ((Get-Item $sheet).Length / 1KB), $fileId, $d.ok)
         Remove-Item $dir -Recurse -Force; $jobsDone++; continue
       }
-      if ($isRev) {
+      if ($isFilm) {
+        $total = RenderFilm $spec $dir
+      } elseif ($isRev) {
         if ($spec.music -and $spec.music.src) { & $curl -s -L --max-time 300 -o (Join-Path $dir 'music.mp3') (DriveUrl $spec.music.src); if ((Get-Item (Join-Path $dir 'music.mp3')).Length -lt 20000) { Remove-Item (Join-Path $dir 'music.mp3') } }
         $total = RenderReveal $spec $dir
       } elseif ($isCards) {
@@ -1226,8 +1386,8 @@ foreach ($st in $studios) {
       $total = Render $spec $dir 0
       }
       $out = Join-Path $dir 'out.mp4'
-      if (-not $isRev -and -not $isStill -and (Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
-      if (-not $isRev -and -not $isStill) { $total = FoundPass $spec $dir $total }
+      if (-not $isRev -and -not $isStill -and -not $isFilm -and (Get-Item $out).Length -gt 44MB) { $bitK = [Math]::Floor((43MB * 8 / $total) / 1000 - 170); Say "  over 44 MB, rendering again at ${bitK}k"; $total = Render $spec $dir $bitK }
+      if (-not $isRev -and -not $isStill -and -not $isFilm) { $total = FoundPass $spec $dir $total }
       $olen = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $out | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$olen)
       if ([Math]::Abs($olen - $total) -gt 1.5) { throw "the finished video is $olen s, wanted $total s" }
       $up = & $curl -s --max-time 1200 -X PUT -H 'Content-Type: video/mp4' -T $out $n.upload
