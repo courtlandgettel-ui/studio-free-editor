@@ -353,7 +353,7 @@ function FxHex($h, $d) { $x = ([string]$h).TrimStart('#'); if ($x -notmatch '^[0
 function FxWrap($t, $n) { $out = @(); $line = ''; foreach ($w in ((Clean $t) -split '\s+')) { if (-not $w) { continue }; if ($line -and ($line.Length + 1 + $w.Length) -gt $n) { $out += $line; $line = $w } else { $line = if ($line) { "$line $w" } else { $w } } }; if ($line) { $out += $line }; return $out }
 function PlanFx($spec, $total) {
   $R = [pscustomobject]@{ list = @(); punch = @(); endLen = 0.0; color = 'A65A44'; accent = 'F7A8C4'; top = 0.3; big = $false; pull = 0.0; mw = 0.0; mh = 0.0; xs = @(); heads = @(); bandL = @(); bandLo = @(); bandHi = @(); fs0 = 1.0; fy0 = 0.0 }
-  $fx = $spec.fx; if ($null -eq $fx -or $spec.voice) { return $R }
+  $fx = $spec.fx; if ($null -eq $fx -or $spec.voice -or $spec.musicOnly) { return $R }
   $R.color = FxHex $fx.color 'A65A44'; $R.accent = FxHex $fx.accent 'F7A8C4'
   $names = @(); foreach ($n in @($fx.names)) { $n = ([string]$n).ToLower().Trim(); if ($n -and $names -notcontains $n) { $names += $n } }
   # HOOKS7_1: an opening move the owner chose for this one video, in its first seconds
@@ -561,6 +561,19 @@ function FxFollow($P, $F, $Sc, $fx0, $s, $e) {
 }
 
 function Render($spec, $dir, $bitK) {
+  # OWNFIX_1 (2027-01-01): "music only" (an owner's ask: "add only music. take my voice out"). The owner's own video whole, her
+  # voice taken out, the studio's music under it, and no captions of what she said (there is nothing said to show).
+  if ($spec.musicOnly) {
+    foreach ($k0 in @('caps', 'titles', 'words', 'finalWords')) { $spec | Add-Member -NotePropertyName $k0 -NotePropertyValue @() -Force }
+    $spec | Add-Member -NotePropertyName wordCaps -NotePropertyValue $false -Force
+    $spec | Add-Member -NotePropertyName head -NotePropertyValue '' -Force
+    if (-not @($spec.keep).Count) {
+      $mSrc = if ($spec.PSObject.Properties['srcPath'] -and $spec.srcPath) { [string]$spec.srcPath } else { (Join-Path $dir 'src.bin') }
+      $mLen = 0.0; [void][double]::TryParse(([string](& ffprobe -v error -show_entries format=duration -of csv=p=0 $mSrc | Select-Object -First 1)), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$mLen)
+      if ($mLen -le 0.5) { throw 'the original video would not open' }
+      $spec | Add-Member -NotePropertyName keep -NotePropertyValue @([pscustomobject]@{ trim = 0.0; start = 0.0; length = [Math]::Round($mLen - 0.05, 3) }) -Force
+    }
+  }
   if (-not @($spec.keep).Count) { throw 'the job has no video parts' }
   SeekSpec $spec
   $P = PlanEdit $spec
@@ -787,7 +800,12 @@ function Render($spec, $dir, $bitK) {
   } else { [void]$g.Append("[$cur]ass=job.ass" + $fonts + ",format=yuv420p[v];") }
   $hasMusic = Test-Path (Join-Path $dir 'music.mp3')
   $mIn = $off + $bIn.Count + $xIn.Count
-  if ($hasMusic) {
+  if ($spec.musicOnly) {
+    # OWNFIX_1: her voice is not used at all; the music is the whole sound, faded in and out
+    if (-not $hasMusic) { throw 'music only needs a music track, and none came with the job' }
+    $mAll = $total + $F.endLen; $mFo = [Math]::Max(0, $mAll - 1.5)
+    [void]$g.Append("[acp]anullsink;[${mIn}:a]asetpts=PTS-STARTPTS,aresample=48000,volume=0.6,afade=t=in:d=0.4,afade=t=out:st=$(& $fxN $mFo):d=1.5,atrim=0:$(& $fxN $mAll)[a]")
+  } elseif ($hasMusic) {
     # G_1: the music sits fuller in the gaps and drops under the voice by itself
     $vol = ([Math]::Max(0.06, [Math]::Min(0.3, (Num $spec.music.volume 0.3) * 0.6))).ToString('0.###', $ci)
     [void]$g.Append("[${mIn}:a]volume=${vol}[m];[acp]asplit=2[av][sc];[m][sc]sidechaincompress=threshold=0.05:ratio=3:attack=15:release=350[md];[av][md]amix=inputs=2:duration=first:normalize=0[a]")
@@ -1393,7 +1411,8 @@ foreach ($st in $studios) {
       $up = & $curl -s --max-time 1200 -X PUT -H 'Content-Type: video/mp4' -T $out $n.upload
       $fileId = (($up -join '') | ConvertFrom-Json).id
       if (-not $fileId) { throw ('the upload did not finish: ' + (($up -join '') -replace '\s+', ' ')) }
-      $d = Api $st @{ k = $st.key; do = 'done'; job = $n.job; file = $fileId; secs = $olen }
+      $dn = @{ k = $st.key; do = 'done'; job = $n.job; file = $fileId; secs = $olen }; if ($spec.musicOnly) { $dn.mo = $true }
+      $d = Api $st $dn
       Say ("  done: {0:0.0} s, {1:0.0} MB, file {2}, swapped onto the post: {3}" -f $olen, ((Get-Item $out).Length / 1MB), $fileId, $d.swapped)
       if (-not $cloud) { Copy-Item $out (Join-Path $root ("last-$($st.name)-post-$($spec.post).mp4")) -Force }
       Remove-Item $dir -Recurse -Force
